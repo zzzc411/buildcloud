@@ -1,8 +1,10 @@
 package com.buildcloud.material.service.requisition.mq;
 
 import com.buildcloud.material.dal.dataobject.requisition.RequisitionDO;
+import com.buildcloud.material.dal.dataobject.requisition.RequisitionItemDO;
 import com.buildcloud.material.dal.dataobject.stock.MaterialStockDO;
 import com.buildcloud.material.dal.dataobject.stock.StockLogDO;
+import com.buildcloud.material.dal.mysql.requisition.RequisitionItemMapper;
 import com.buildcloud.material.dal.mysql.requisition.RequisitionMapper;
 import com.buildcloud.material.dal.mysql.stock.MaterialStockMapper;
 import com.buildcloud.material.dal.mysql.stock.StockLogMapper;
@@ -61,6 +63,9 @@ public class RequisitionDeductTransactionServiceTest extends BaseDbUnitTest {
     private RequisitionMapper requisitionMapper;
 
     @Resource
+    private RequisitionItemMapper requisitionItemMapper;
+
+    @Resource
     private MaterialStockMapper materialStockMapper;
 
     @Resource
@@ -91,7 +96,7 @@ public class RequisitionDeductTransactionServiceTest extends BaseDbUnitTest {
     public void testDeduct_sameMessageDelivered3Times_onlyDeductOnce() {
         // 期初 100；单据是已提交(1)；消息申领 30
         insertStock(1L, 1L, "100");
-        Long requisitionId = insertRequisition("REQ-IDEMPOTENT-1", 1L, RequisitionStatusEnum.SUBMITTED);
+        Long requisitionId = insertRequisition("REQ-IDEMPOTENT-1", 1L, RequisitionStatusEnum.SUBMITTED, new BigDecimal("30"));
         RequisitionDeductMessage message = message("REQ-IDEMPOTENT-1", requisitionId, 1L, item(1L, "30"));
 
         // 第 1 次：真扣
@@ -125,7 +130,7 @@ public class RequisitionDeductTransactionServiceTest extends BaseDbUnitTest {
     @Test
     public void testDeduct_success_writesLogWithNegativeQuantityAndBalance() {
         insertStock(1L, 2L, "50");
-        Long requisitionId = insertRequisition("REQ-LOG-1", 1L, RequisitionStatusEnum.SUBMITTED);
+        Long requisitionId = insertRequisition("REQ-LOG-1", 1L, RequisitionStatusEnum.SUBMITTED, new BigDecimal("12.5"));
 
         transactionService.deduct(message("REQ-LOG-1", requisitionId, 1L, item(2L, "12.5")));
 
@@ -150,7 +155,7 @@ public class RequisitionDeductTransactionServiceTest extends BaseDbUnitTest {
         // 真实场景里这等价于"Redis 里 available=100（预扣成功），而 DB 被人为改成了 50"。
         // 我们不需要真的去操纵 Redis——消费者只看 DB，DB 不够就必须拦住，这正是第二道防线的语义。
         insertStock(1L, 3L, "50");
-        Long requisitionId = insertRequisition("REQ-DRIFT-1", 1L, RequisitionStatusEnum.SUBMITTED);
+        Long requisitionId = insertRequisition("REQ-DRIFT-1", 1L, RequisitionStatusEnum.SUBMITTED, new BigDecimal("80"));
 
         IllegalStateException ex = assertThrows(IllegalStateException.class,
                 () -> transactionService.deduct(message("REQ-DRIFT-1", requisitionId, 1L, item(3L, "80"))),
@@ -177,7 +182,7 @@ public class RequisitionDeductTransactionServiceTest extends BaseDbUnitTest {
     public void testDeduct_dbFailureThenRetrySucceeds_equalsExactlyOnce() {
         // 第一轮：DB 只有 50，消息要 80 → 失败（相当于 MQ 第一次投递失败）
         insertStock(1L, 4L, "50");
-        Long requisitionId = insertRequisition("REQ-RETRY-1", 1L, RequisitionStatusEnum.SUBMITTED);
+        Long requisitionId = insertRequisition("REQ-RETRY-1", 1L, RequisitionStatusEnum.SUBMITTED, new BigDecimal("80"));
         RequisitionDeductMessage message = message("REQ-RETRY-1", requisitionId, 1L, item(4L, "80"));
         assertThrows(IllegalStateException.class, () -> transactionService.deduct(message));
 
@@ -204,7 +209,7 @@ public class RequisitionDeductTransactionServiceTest extends BaseDbUnitTest {
         // 构造一个"消费者处理期间单据状态被别人改走"的场景：单据状态不是已提交(1)，
         // 而是**已取消(9)**（P3 的驳回/超时关单会这样）。此时扣减必须整单回滚。
         insertStock(1L, 5L, "100");
-        Long requisitionId = insertRequisition("REQ-CAS-1", 1L, RequisitionStatusEnum.CANCELED);
+        Long requisitionId = insertRequisition("REQ-CAS-1", 1L, RequisitionStatusEnum.CANCELED, new BigDecimal("30"));
 
         IllegalStateException ex = assertThrows(IllegalStateException.class,
                 () -> transactionService.deduct(message("REQ-CAS-1", requisitionId, 1L, item(5L, "30"))),
@@ -228,7 +233,7 @@ public class RequisitionDeductTransactionServiceTest extends BaseDbUnitTest {
         // 物料 6 够、物料 7 不够。materialId 升序处理：先 6（成功）后 7（失败）
         insertStock(1L, 6L, "100");
         insertStock(1L, 7L, "5");
-        Long requisitionId = insertRequisition("REQ-MULTI-1", 1L, RequisitionStatusEnum.SUBMITTED);
+        Long requisitionId = insertRequisition("REQ-MULTI-1", 1L, RequisitionStatusEnum.SUBMITTED, new BigDecimal("80"));
 
         RequisitionDeductMessage message = RequisitionDeductMessage.builder()
                 .reqNo("REQ-MULTI-1").requisitionId(requisitionId).projectId(1L)
@@ -252,7 +257,7 @@ public class RequisitionDeductTransactionServiceTest extends BaseDbUnitTest {
     @Test
     public void testDeduct_illegalQuantity_rejected() {
         insertStock(1L, 8L, "100");
-        Long requisitionId = insertRequisition("REQ-BAD-QTY", 1L, RequisitionStatusEnum.SUBMITTED);
+        Long requisitionId = insertRequisition("REQ-BAD-QTY", 1L, RequisitionStatusEnum.SUBMITTED, new BigDecimal("30"));
 
         assertThrows(IllegalArgumentException.class,
                 () -> transactionService.deduct(message("REQ-BAD-QTY", requisitionId, 1L, item(8L, "0"))),
@@ -267,7 +272,7 @@ public class RequisitionDeductTransactionServiceTest extends BaseDbUnitTest {
     @Test
     public void testDeduct_rowLevelIdempotent_whenStatusResetToSubmitted() {
         insertStock(1L, 9L, "100");
-        Long requisitionId = insertRequisition("REQ-ROW-IDEMPOTENT", 1L, RequisitionStatusEnum.SUBMITTED);
+        Long requisitionId = insertRequisition("REQ-ROW-IDEMPOTENT", 1L, RequisitionStatusEnum.SUBMITTED, new BigDecimal("40"));
         RequisitionDeductMessage message = message("REQ-ROW-IDEMPOTENT", requisitionId, 1L, item(9L, "40"));
 
         transactionService.deduct(message);
@@ -309,12 +314,42 @@ public class RequisitionDeductTransactionServiceTest extends BaseDbUnitTest {
                 .build());
     }
 
+    /**
+     * 造一张申领单 + 1 行明细（materialId 2、数量 12.5）
+     *
+     * **W6-P5 起明细行是必需的**：V2 消费幂等的判据从「单据状态」升级为
+     * 「单据状态 + 流水齐全 + 流水数量与明细一致」（见 RequisitionDeductTransactionService#verifyAlreadyDeducted），
+     * 权威口径取自 `bc_requisition_item.quantity`。没有明细的单据会被判为"数据不完整"并抛错，
+     * 本类所有用例都只验证"扣减/幂等/回滚"语义，不属于该场景，所以统一补一行明细。
+     * 明细数量取 100（≥ 各用例的申领量），不影响任何"扣多少"的断言。
+     */
     private Long insertRequisition(String reqNo, Long projectId, RequisitionStatusEnum status) {
+        return insertRequisition(reqNo, projectId, status, new BigDecimal("30"));
+    }
+
+    /**
+     * 造一张申领单 + 1 行明细（物料 1，数量由参数决定）
+     *
+     * **W6-P5 起明细行是必需的**：V2 消费幂等的判据从「单据状态」升级为
+     * 「单据状态 + 流水齐全 + 流水数量与明细一致」（见 RequisitionDeductTransactionService#verifyAlreadyDeducted），
+     * 权威口径取自 `bc_requisition_item.quantity`；没有明细的单据会被判为"数据不完整"并抛错。
+     * 明细数量必须与用例里消息的申领量一致，否则会被判成"数量不一致（账不平）"。
+     *
+     * @param declaredQuantity 单据明细数量（= 该用例消息里的申领量）
+     */
+    private Long insertRequisition(String reqNo, Long projectId, RequisitionStatusEnum status,
+                                   BigDecimal declaredQuantity) {
         RequisitionDO requisition = RequisitionDO.builder()
                 .reqNo(reqNo).projectId(projectId).applicantUserId(1L)
                 .status(status.getStatus()).approvalStatus(-1)
                 .build();
         requisitionMapper.insert(requisition);
+        requisitionItemMapper.insert(RequisitionItemDO.builder()
+                .requisitionId(requisition.getId())
+                .materialId(1L)
+                .quantity(declaredQuantity)
+                .returnedQty(BigDecimal.ZERO)
+                .build());
         return requisition.getId();
     }
 

@@ -1,7 +1,9 @@
 package com.buildcloud.material.service.requisition.mq;
 
 import com.buildcloud.material.dal.dataobject.requisition.RequisitionDO;
+import com.buildcloud.material.dal.dataobject.requisition.RequisitionItemDO;
 import com.buildcloud.material.dal.dataobject.stock.MaterialStockDO;
+import com.buildcloud.material.dal.mysql.requisition.RequisitionItemMapper;
 import com.buildcloud.material.dal.mysql.requisition.RequisitionMapper;
 import com.buildcloud.material.dal.mysql.stock.MaterialStockMapper;
 import com.buildcloud.material.dal.mysql.stock.StockLogMapper;
@@ -42,6 +44,30 @@ import java.util.List;
  * 重投在这里不是"期待运气变好"，而是给瞬时故障（连接抖动 / 行锁等待超时）一次机会；
  * 确定性漂移一定会在死信里现身。
  *
+ * ========== 为什么「已扣减(2)」也要再验一次流水（W6-P5 压测缺陷 P0 的修复） ==========
+ *
+ * 压测实测（[perf-report-first-round.md §4.2]）：**3390 张「已扣减(2)」单据里只有 1 张真的写了扣减流水**，
+ * `bc_material_stock.available_qty` 12 分钟停在期初 1000000（version=0），Redis 已扣到 996610。
+ * 同一窗口的日志里：`StockLogMapper.insert` 成功 **241** 次、`deductCas` 影响 **0 行 241** 次。
+ *
+ * **根因不是租户上下文**（报告 §5.2 的假设，本次已证伪）：消费线程里 `TenantContextHolder` 有值，
+ * 日志里的 SQL 是 `... AND deleted = 0 AND tenant_id = 1`，参数 `1.0000, 8001, 8001, 1.0000` 全对。
+ *
+ * 真正的根因是本方法的**两处"静默 ACK"提前返回**：
+ * <pre>
+ *   [deduct][申领单不存在，丢弃消息]           → 原实现 return（= ACK）
+ *   [deduct][幂等：单据已处于状态 N，跳过扣减]   → 原实现 return（= ACK）
+ * </pre>
+ * 后者的语义是"我已经扣过了"，但**单据状态是 2 并不等价于"本次扣减已经落库"**。
+ * V2 的提交接口是「客户端超时 + 重试」的形态（压测实测 P50 2.6s / P99 8.6s，客户端 30s 超时），
+ * 同一条消息被并发投递时，后到的消息看到状态 2 就 return；而**先到的那条还在事务里没提交**时，
+ * 它后续的 `deductCas` 影响 0 行 → 抛错回滚 → 整笔扣减（库存 + 流水 + 状态）全被撤销。
+ * 最终现场就是：状态由某条消息推到 2，但库存没减、流水 0 条，**没有任何异常留在日志里**。
+ *
+ * 修复口径：**幂等判据从「单据状态」改为「单据状态 + 本单本物料确有扣减流水」**。
+ * 两者都成立才 ACK；缺流水就是账不平 → 抛错进死信 → 交给人/对账 Job，绝不静默通过。
+ * 代价是幂等路径多一次 `COUNT(1)`（走 idx_project_biz），换的是"绝不静默漏扣"。
+ *
  * @author buildcloud
  */
 @Service
@@ -50,6 +76,9 @@ public class RequisitionDeductTransactionService {
 
     @Resource
     private RequisitionMapper requisitionMapper;
+
+    @Resource
+    private RequisitionItemMapper requisitionItemMapper;
 
     @Resource
     private MaterialStockMapper materialStockMapper;
@@ -66,20 +95,46 @@ public class RequisitionDeductTransactionService {
     public void deduct(RequisitionDeductMessage message) {
         String reqNo = message.getReqNo();
 
-        // ===== ② 整单幂等闸门：先看单据状态 =====
-        RequisitionDO requisition = message.getRequisitionId() == null
-                ? null : requisitionMapper.selectById(message.getRequisitionId());
-        if (requisition == null && message.getRequisitionId() != null) {
-            // 带了 id 却查不到：单据被物理删除或租户上下文不对，重投也不会好转 → ACK 并告警
-            log.error("[deduct][申领单不存在，丢弃消息 reqNo={} requisitionId={}]",
-                    reqNo, message.getRequisitionId());
-            return;
+        // ===== ① 消息自检：必须带 requisitionId 与非空明细 =====
+        // 【W6-P5 缺陷修复】原来 requisitionId == null 时只打一条 WARN 就继续走行级幂等。
+        // 这是压测里「3390 单只扣了 1 单」的结构性隐患之一：缺了整单闸门，幂等就只剩
+        // 「读 bc_stock_log 判断本行有没有扣过」这一道，而流水表的读路由一旦与写路由不一致
+        // （单表 / 分片表），行级判据就会假阴性 → 重复扣；假阳性 → 漏扣。
+        // 生产侧 RequisitionDeductMessageProducer 一律带 id（见 RequisitionV2SubmitHandler），
+        // 缺了它只能是消息构造出错，重投不会变好 → 抛错进死信，让人看见。
+        if (message.getRequisitionId() == null) {
+            throw new IllegalArgumentException("扣减消息缺少 requisitionId（整单幂等闸门无法工作）：reqNo=" + reqNo);
         }
+        // 明细为空必须在**任何分支之前**拦住：否则既走不进扣减循环，又会因为幂等闸门认为
+        // 「流水齐全（0 行当然齐全）」而静默 ACK —— 一条本该扣库存的消息被白白丢掉。
+        // 正常消费入口 RequisitionDeductConsumer 已拦，这里属于**纵深防御**（服务可能被别处直接调用）。
+        if (message.getItems() == null || message.getItems().isEmpty()) {
+            throw new IllegalArgumentException("扣减消息没有明细行（无法扣减，也不能当作已处理）：reqNo=" + reqNo);
+        }
+
+        // ===== ② 整单幂等闸门：先看单据状态 =====
+        RequisitionDO requisition = requisitionMapper.selectById(message.getRequisitionId());
         if (requisition == null) {
-            log.warn("[deduct][消息未携带 requisitionId，跳过整单状态闸门，仅按行级幂等处理 reqNo={}]", reqNo);
-        } else if (isAlreadyDeducted(requisition.getStatus())) {
-            // 幂等命中：直接返回（不抛异常 = ACK），不重复扣减
-            log.info("[deduct][幂等：单据已处于状态 {}，跳过扣减 reqNo={}]", requisition.getStatus(), reqNo);
+            // 【W6-P5 缺陷修复】原来是「打 error 日志 + return（ACK）」。静默 ACK 会让这条扣减消息
+            // 永久消失：流水不写、库存不扣，而 Redis 预扣已经发生 → Redis 与 DB 从此分叉，
+            // 且没有任何异常可供 MQ 重试或进死信。
+            // 正确语义是按「消费失败」处理：抛异常 → 重投 → 仍失败进 %DLQ% → 对账 Job 兜底。
+            log.error("[deduct][申领单不存在，按消费失败处理（重投/死信） reqNo={} requisitionId={}]",
+                    reqNo, message.getRequisitionId());
+            throw new IllegalStateException("申领单不存在，无法扣减（消息可能已过期或单据被物理删除）：reqNo="
+                    + reqNo + ", requisitionId=" + message.getRequisitionId());
+        }
+        if (isAlreadyDeducted(requisition.getStatus())) {
+            // 【W6-P5 缺陷修复：本方法是 3390 : 1 缺陷的元凶】
+            // 原实现：「单据已是已扣减(2) → 直接 return（= ACK）」。
+            // 但「单据状态是 2」**不等价于**「本次扣减已经落库」——压测实测有 3389 张单据
+            // 状态是 2、库存却是期初值、流水 0 条（同一窗口里 StockLogMapper.insert 成功 241 次，
+            // deductCas 影响 0 行 241 次）。原因链见类注释「为什么影响 0 行必须抛错」之后的
+            // 「为什么『已扣减』也要再验一次流水」。
+            // 区分两种情形，只对**真幂等**放行：
+            //   a) 本单本物料的扣减流水都在、且流水数量与单据明细一致 → 真重复投递 → ACK（正常）；
+            //   b) 缺流水 / 数量对不上 → 账不平 → 抛错进死信，绝不静默 ACK。
+            verifyAlreadyDeducted(reqNo, requisition, message.getProjectId());
             return;
         }
 
@@ -91,17 +146,15 @@ public class RequisitionDeductTransactionService {
         }
 
         // ===== ④ 状态 CAS：已提交(1) → 已扣减(2) =====
-        if (requisition != null) {
-            int rows = requisitionMapper.deductCas(requisition.getId());
-            if (rows != 1) {
-                // 影响 0 行 = 单据已不是已提交(1)：要么被并发消费抢先推进到 2（此时本事务里
-                // 刚才的扣减必须一起回滚，否则就是重复扣减），要么被人工取消/关闭。
-                // 抛出 → 整笔回滚；RocketMQ 重投时 ② 会发现状态已是 2 而直接 ACK。
-                log.error("[deduct][状态 CAS 未命中 reqNo={} status={}，回滚本次扣减]",
-                        reqNo, requisition.getStatus());
-                throw new IllegalStateException("申领单状态已变化，本次扣减回滚：reqNo=" + reqNo
-                        + ", status=" + requisition.getStatus());
-            }
+        int rows = requisitionMapper.deductCas(requisition.getId());
+        if (rows != 1) {
+            // 影响 0 行 = 单据已不是已提交(1)：要么被并发消费抢先推进到 2（此时本事务里
+            // 刚才的扣减必须一起回滚，否则就是重复扣减），要么被人工取消/关闭。
+            // 抛出 → 整笔回滚；RocketMQ 重投时 ② 会看到状态已是 2，并**再验一次流水**才决定 ACK。
+            log.error("[deduct][状态 CAS 未命中 reqNo={} status={}，回滚本次扣减]",
+                    reqNo, requisition.getStatus());
+            throw new IllegalStateException("申领单状态已变化，本次扣减回滚：reqNo=" + reqNo
+                    + ", status=" + requisition.getStatus());
         }
 
         log.info("[deduct][V2 扣减完成 reqNo={} projectId={} itemCount={}]",
@@ -159,6 +212,67 @@ public class RequisitionDeductTransactionService {
 
         log.debug("[deductOneItem][扣减成功 reqNo={} materialId={} qty={} balanceAfter={}]",
                 reqNo, item.getMaterialId(), quantity, balanceAfter);
+    }
+
+    /**
+     * 「单据已是已扣减(2)」时的**账平校验**：流水必须齐全，且流水数量必须与单据明细一致
+     *
+     * ========== 为什么不能只看「有没有流水」 ==========
+     * 压测缺陷修复的第一版只断言了「本单本物料至少有 1 条扣减流水」。评审时发现这还有个缺口：
+     * <pre>
+     *   单据明细申领 30，流水只有 -1（另一次错误消费只扣了 1），状态却是 2 ——
+     *   「有流水」成立，这单会被当成幂等 ACK 掉，30 里的 29 永久少扣、无人知晓。
+     * </pre>
+     * 所以判据升级为**数量级一致**：
+     * <pre>
+     *   Σ|流水 quantity|（本单本物料、biz_type=2）== 单据明细 bc_requisition_item.quantity 合计
+     * </pre>
+     * 与性能压测的验收断言（「单据数 == 流水数 == 库存扣减量」）同口径——
+     * 压测里要断言的东西，运行时也应该守。
+     *
+     * ========== 为什么用「单据明细」而不是「消息明细」 ==========
+     * 消息可能与单据不一致（旧消息重投、消息被篡改）。对账口径的权威是**库里的单据**
+     * （Redis 预扣量也是按单据算的），所以以 `bc_requisition_item` 为准。
+     * 顺带这也替掉了「消息 items 可能为 null」的隐患。
+     *
+     * @param reqNo       申领单号
+     * @param requisition 单据（状态已是已扣减及之后）
+     * @param projectId   项目编号（分片键 / 流水检索键）
+     */
+    private void verifyAlreadyDeducted(String reqNo, RequisitionDO requisition, Long projectId) {
+        List<RequisitionItemDO> requisitionItems = requisitionItemMapper
+                .selectListByRequisitionId(requisition.getId());
+        if (requisitionItems.isEmpty()) {
+            // 没有明细却已是已扣减：单据数据本身不完整，不能当幂等处理
+            log.error("[deduct][账不平：单据已处于状态 {} 但没有任何明细行 reqNo={} requisitionId={}]",
+                    requisition.getStatus(), reqNo, requisition.getId());
+            throw new IllegalStateException("单据已是已扣减(2) 但没有任何明细行（账不平）：reqNo=" + reqNo
+                    + ", requisitionId=" + requisition.getId());
+        }
+        for (RequisitionItemDO item : requisitionItems) {
+            Long itemMaterialId = item.getMaterialId();
+            BigDecimal itemQuantity = item.getQuantity() == null ? BigDecimal.ZERO : item.getQuantity();
+            // 本单本物料已落库的扣减流水条数 + 扣减量合计（一次查询取两者，避免 N 次往返）
+            BigDecimal deducted = stockLogMapper.selectAbsSumByBizNoAndType(projectId, itemMaterialId, reqNo,
+                    StockBizTypeEnum.REQUISITION_OUT.getBizType());
+            if (deducted == null) {
+                log.error("[deduct][账不平：单据已处于状态 {} 但本行没有扣减流水，"
+                                + "按消费失败处理（重投/死信 + 对账 Job 兜底） reqNo={} materialId={}]",
+                        requisition.getStatus(), reqNo, itemMaterialId);
+                throw new IllegalStateException("单据已是已扣减(2) 但缺少扣减流水（账不平）：reqNo=" + reqNo
+                        + ", materialId=" + itemMaterialId + ", status=" + requisition.getStatus());
+            }
+            if (deducted.compareTo(itemQuantity.abs()) != 0) {
+                log.error("[deduct][账不平：单据已处于状态 {} 但流水合计 {} ≠ 明细数量 {}，"
+                                + "按消费失败处理（重投/死信 + 对账 Job 兜底） reqNo={} materialId={}]",
+                        requisition.getStatus(), deducted, itemQuantity, reqNo, itemMaterialId);
+                throw new IllegalStateException("单据已是已扣减(2) 但扣减流水与明细数量不一致（账不平）：reqNo="
+                        + reqNo + ", materialId=" + itemMaterialId
+                        + ", 流水合计=" + deducted + ", 明细数量=" + itemQuantity);
+            }
+        }
+        log.info("[deduct][幂等：单据已处于状态 {} 且扣减流水齐全、数量一致，跳过扣减 reqNo={} itemCount={}]",
+                requisition.getStatus(), reqNo, requisitionItems.size());
     }
 
     /**

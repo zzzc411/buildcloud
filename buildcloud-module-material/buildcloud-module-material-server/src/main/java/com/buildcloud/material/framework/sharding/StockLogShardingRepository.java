@@ -41,6 +41,24 @@ import org.springframework.stereotype.Component;
 public class StockLogShardingRepository {
 
     /**
+     * 分片数据源工厂（**不持有 DataSource bean**：见 {@link StockLogShardingDataSourceFactory} 类注释）
+     */
+    private final StockLogShardingDataSourceFactory dataSourceFactory;
+
+    public StockLogShardingRepository(StockLogShardingDataSourceFactory dataSourceFactory) {
+        this.dataSourceFactory = dataSourceFactory;
+    }
+
+    /**
+     * 分片数据源（首次使用时才构建；仓储层如将来需要经 ShardingSphere 执行 SQL 时从这里取）
+     *
+     * @return ShardingSphere 逻辑数据源
+     */
+    public javax.sql.DataSource getShardingDataSource() {
+        return dataSourceFactory.getDataSource();
+    }
+
+    /**
      * 库维度算法（单个实例，无状态，线程安全：doSharding 只读字段 + 纯函数）
      */
     private final StockLogShardingAlgorithm databaseAlgorithm =

@@ -754,6 +754,67 @@ Feign 只为**抽象方法**生成 HTTP 调用代理，default 方法调用落�
 不一致按"记录不存在"处理（不泄露"存在但属于别人"）。
 **影响面**：retry / trigger / 对账修复 / 任何后台管理脚本入口。
 
+### L2-27 分片数据源**不能做成 Spring bean**：`@ConditionalOnMissingBean(DataSource.class)` 会因此跳过基座主数据源（W6-P5 实证，三次尝试）
+
+**现象**：`buildcloud.material.sharding.enabled=true` 时 material 的所有非 `bc_stock_log` 表 SQL 全部
+`TableNotFoundException`，`POST /create` 直接 500；`sharding.enabled=false` 则完全正常。
+
+**根因链（用 `--debug` 的条件评估报告一次看清）**：
+```
+DynamicDataSourceAutoConfiguration#dataSource: Did not match:
+  - @ConditionalOnMissingBean (types: javax.sql.DataSource; SearchStrategy: all)
+      found beans of type 'javax.sql.DataSource' stockLogShardingDataSource
+```
+基座主数据源 bean 是无参 `@ConditionalOnMissingBean`（**按 `javax.sql.DataSource` 类型判空**）。
+只要容器里存在**任何一个** `DataSource` 类型的 bean，它就不会被创建——哪怕那个 bean 是 `@Lazy`、
+哪怕它的声明类型更窄（`ShardingSphereDataSource`），条件评估照样能"看见"它。
+
+**三次尝试与各自的失败方式（都很隐蔽：启动成功、第一条业务 SQL 才炸）**：
+
+| 尝试 | 写法 | 结果 |
+| --- | --- | --- |
+| ① | `@Bean DataSource stockLogShardingDataSource(...)` | 基座 dataSource 被跳过 → MyBatis 拿到 ShardingSphere → 全表 500 |
+| ② | 返回类型改窄成 `ShardingSphereDataSource` | 基座判空通过了，但 `MybatisPlusAutoConfiguration` 的 `@ConditionalOnSingleCandidate(DataSource.class)` 看到"两个候选、都没 @Primary"→ 自动装配**静默不装配**；再补 `@Primary` 后 `SqlSessionFactory` 直接绑到 ShardingSphere → 又回到全表 500 |
+| ③ | 去掉 `@Primary`、加 `@Lazy` | **仍然 500**；条件评估报告显示判空依旧命中（`@Lazy` 挡不住类型探测） |
+
+**正解**：分片数据源**不做成 bean**，改成普通组件持有（本项目是 `StockLogShardingDataSourceFactory`：
+`ObjectProvider` 延迟取配置 + 双检锁懒建 + 实现 `AutoCloseable` 供容器销毁），需要它的地方按普通 Java 对象用。
+再加一条**启动期断言**（`SmartInitializingSingleton` 里检查"容器里必须有基座主数据源、且不能是 ShardingSphere"），
+把"装配错位"从运行时 500 提前成启动失败。
+
+**影响面**：任何"想给某个组件加一个独立数据源、又不想动摇主数据源"的场景（本仓另见 report 模块的只读取数）。
+**通用教训**：Spring Boot 自动配置里**按类型**的 `@ConditionalOnMissingBean` / `@ConditionalOnSingleCandidate`
+对"引入了第二个同类型 bean"极其敏感；判断"为什么某个自动配置没生效"，**别猜，开 `--debug` 看条件评估报告**——
+它会把"是哪个 bean、用什么判据、被哪个条件挡住"一行一行写出来，比读源码猜半天快得多。
+
+### L2-28 「状态对」≠「业务做完」：MQ 消费者的幂等闸门不能只看单据状态（W6-P5 实证，3390 单只扣 1 单）
+
+**现象**：V2 压测 3390 张「已扣减(2)」单据里只有 **1 张**真写了扣减流水；DB 库存 12 分钟停在期初
+（`version=0`），Redis 却已扣 3390；日志里 `[deduct][V2 扣减完成]` **0 条**，`StockLogMapper.insert`
+成功 241 次、`deductCas` 影响 0 行 241 次。**没有任何异常**。
+
+**根因**：消费者里两处"静默 ACK"的提前 `return`——
+`单据查不到 → return`、`单据已是已扣减(2) → return`。
+后者的语义是"我已经处理过了"，但**「单据状态是 2」并不等价于「本次扣减真的落库了」**：
+V2 的提交接口是「客户端超时 + 重试」形态，同一条消息重复投递时，
+后到的消息看到状态 2 就 ACK；而先到的那条此时 `deductCas` 影响 0 行 → 抛错 → 整笔回滚。
+最终状态由其中一条推到 2，库存与流水却被撤掉了 —— 且全程无异常。
+
+**正解**：幂等判据升级为**「单据状态 + 本单本物料的落库事实 + 数量级一致」**三步：
+① 状态是已扣减及之后；② 本单本物料确有扣减流水；③ `Σ|流水 quantity| == 单据明细 quantity 合计`。
+任一条不成立就**抛错进死信**，绝不静默 ACK。只加 ② 不够：明细 30、流水只有 -1 时"有流水"成立，
+29 会被永久少扣（这一点是 code-reviewer 评审时补出来的）。
+
+**为什么"补一条真 MQ + 真库集成测试"是必须的**：H2 + 直接调 Service 的单测证明不了
+"消费线程的租户上下文 / 消息到底有没有被消费 / 三方是否同一个事务"——本缺陷恰好落在这些缝隙里。
+补测试时还实测到：**测试类自己不是 HTTP 请求，没有 `TenantIdContextWebFilter`**，
+清理 SQL 直接报 `NPE: TenantContextHolder 不存在租户编号`——这从反面证明了"消费线程必须有租户上下文"，
+也提醒"用 MyBatis 做测试清理"会依赖被测的租户机制，清理应走 `JdbcTemplate`。
+
+**影响面**：所有 MQ 消费者（material 扣减 / 超时关单、report 异步导出）、所有"用状态字段当幂等键"的链路。
+**通用教训**：幂等闸门要断言**业务事实**（落库了什么），而不是只断言**流程状态**（走到哪一步）；
+并且"静默 ACK"永远比"抛错重投"更危险——后者至少会在死信里现身。
+
 ---
 
 ## 四、待验证 / 已知未闭环
@@ -767,6 +828,7 @@ Feign 只为**抽象方法**生成 HTTP 调用代理，default 方法调用落�
 | 5 | `/actuator/health` 是否统一补齐 actuator | 已绕过 | 视需要（当前用 TCP 探测） |
 | 6 | 启动脚本仍在仓库外（`D:\project\tmp\start-all.ps1`） | 已入库 `scripts/start-base.ps1` | 已完成 |
 | 7 | `_tmp_outline.json`、`_tmp_txt/` 两个未跟踪杂项 | 未处理 | 待用户确认删除或忽略 |
+| 8 | **本地 RocketMQ broker 的事务消息链路异常**（W6-P5 实证）：`RocketMQTemplate#sendMessageInTransaction` 返回 `SEND_OK` + `localTxState=COMMIT_MESSAGE`，但目标 topic 的 broker offset **不增长**、`RMQ_SYS_TRANS_HALF_TOPIC` 持续累积（InTPS > 0）、按 msgId 查不到消息、`RMQ_SYS_TRANS_CHECK=NO`；`mqadmin updateBrokerConfig` 返回 "success" 但 `getBrokerConfig` 读不到新值。导致 `RequisitionDeductMqE2EIntegrationTest`（真 MQ + 真库）跑不通 | **未闭环**（判定为中间件环境问题，非业务代码：同环境 `RequisitionTimeoutDelayLevelIntegrationTest` 的**普通延时消息**能正常收发） | 排查方向：① broker 版本 5.3.1 的 standalone `broker.conf` 是否缺事务消息相关配置（`transactionCheckMax/transactionTimeOut` 之外还有 `transactionCheck` 服务的启动条件）；② `updateBrokerConfig` 未生效说明 Namesrv/Broker 的配置同步链路有问题，考虑**重启容器**而非热更新；③ 若确认 broker 侧不可修复，改为在本集成测试里用**普通消息**（`syncSend`）覆盖"消费 → 扣减 → 流水 → 状态"最小闭环，事务消息语义单独由 `RequisitionDeductTransactionListenerTest`（已有 13 例）覆盖，并在汇报中声明口径差异 |
 
 ---
 

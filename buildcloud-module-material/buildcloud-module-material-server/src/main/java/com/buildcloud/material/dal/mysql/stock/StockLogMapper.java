@@ -131,6 +131,34 @@ public interface StockLogMapper extends BaseMapperX<StockLogDO> {
                                    @Param("bizType") Integer bizType);
 
     /**
+     * 查某张申领单在某物料上「已落库扣减流水」的**数量合计（取绝对值）**
+     *
+     * ========== 为什么需要"合计"而不只是"条数"（W6-P5 评审补强） ==========
+     * {@link #selectCountByBizNoAndType} 只能回答「扣过没有」。但 V2 消费幂等的判据不能只看"扣过",
+     * 还要看"扣得对不对"：单据明细申领 30、流水只有 -1 时，"有流水"成立，
+     * 这单就会被当成幂等 ACK 掉，剩下的 29 永久少扣且无人知晓。
+     * 所以幂等校验的判据是「Σ|流水 quantity| == 单据明细 quantity 合计」。
+     *
+     * ========== 为什么用 ABS(SUM(quantity)) 而不是 SUM(ABS(quantity)) ==========
+     * 申领扣减流水的 quantity 恒为负（{@code buildDeductLog} 里 {@code quantity.negate()}），
+     * 同一 biz_no + biz_type 下符号一致，`ABS(SUM(...))` 与 `SUM(ABS(...))` 等价；
+     * 前者能让 MySQL 在索引（project_id, biz_no）上聚合后再取绝对值，不用逐行函数计算。
+     *
+     * @param projectId  项目编号（分片键，必带）
+     * @param materialId 物料编号
+     * @param bizNo      业务单号（= req_no）
+     * @param bizType    业务类型（= 2 申领扣减）
+     * @return 数量合计的绝对值；**没有任何流水时返回 {@code null}**（调用方据此区分"没扣过"与"扣了 0"）
+     */
+    @Select("SELECT ABS(SUM(quantity)) FROM bc_stock_log "
+            + "WHERE project_id = #{projectId} AND material_id = #{materialId} "
+            + "AND biz_no = #{bizNo} AND biz_type = #{bizType} AND deleted = 0")
+    BigDecimal selectAbsSumByBizNoAndType(@Param("projectId") Long projectId,
+                                          @Param("materialId") Long materialId,
+                                          @Param("bizNo") String bizNo,
+                                          @Param("bizType") Integer bizType);
+
+    /**
      * 查某张申领单在某物料上最后一条申领扣减流水（幂等短路时还原 balance_after 用）
      *
      * 用途见 {@code RequisitionDeductConsumer}：重复投递时若本行已扣过，直接 ACK，
