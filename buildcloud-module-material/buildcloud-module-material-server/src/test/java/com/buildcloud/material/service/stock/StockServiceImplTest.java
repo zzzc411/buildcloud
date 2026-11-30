@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static cn.iocoder.yudao.framework.test.core.util.AssertUtils.assertServiceException;
 import static com.buildcloud.material.enums.ErrorCodeConstants.STOCK_INBOUND_QUANTITY_INVALID;
+import static com.buildcloud.material.enums.ErrorCodeConstants.STOCK_LOG_SHARDING_KEY_REQUIRED;
 import static com.buildcloud.material.enums.ErrorCodeConstants.STOCK_NOT_EXISTS;
 import static com.buildcloud.material.enums.ErrorCodeConstants.STOCK_UPDATE_CONFLICT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -575,17 +576,29 @@ public class StockServiceImplTest extends BaseDbUnitTest {
 
     @Test
     public void testGetStockLogPage_projectIdRequiredForShardRouting() {
-        // 不带 projectId 的流水查询：本 Phase 允许（运维跨项目排查），但要在注释与 DTO 里
-        // 明确「强烈建议传」——projectId 是 W6 的分片键，不带它分片后将全片广播（spec §6.3）。
-        // 本用例锁住「当前行为 = 允许且返回全部」这一事实，将来若改为强制校验，
-        // 会在此处暴露，提醒同步更新 DTO 注释与前端。
+        // **W6-P2 起行为已变更**（spec §6.3「限制必须带项目条件」）：不带 projectId 的分页查询
+        // 不再是"能查到全部"，而是**直接拒绝**（错误码 1-102-120-000）。
+        //
+        // 为什么改：bc_stock_log 已按 project_id 分 4 库 × 8 表 = 32 片。不带 projectId 时
+        // ShardingSphere **不会自己拒绝**——它会把 SQL 改写成 32 片 UNION ALL 全量扫再归并
+        // （这一点由 StockLogShardingRoutingIntegrationTest#testMissingShardingKeyIsBroadcastByShardingSphere
+        //  实测锁定），结果既是性能悬崖，也让分片键设计失去意义。取舍见 design-sharding.md 第 4 节。
+        //
+        // 本用例是 W4 时期那条"锁住旧行为"用例的**有意反转**：旧用例的注释原话就是
+        // "将来若改为强制校验，会在此处暴露，提醒同步更新 DTO 注释与前端"——现在正是那一刻。
         insertLogAt(1L, 1L, new BigDecimal("10.0000"), LocalDateTime.of(2026, 12, 1, 10, 0));
-        insertLogAt(2L, 1L, new BigDecimal("20.0000"), LocalDateTime.of(2026, 12, 2, 10, 0));
+        // 两条都属于 project_id=1（原 helper 的第一个参数是 projectId）——之前误写成 2L，
+        // 导致下面"带 projectId 应查到 2 条"的断言必然失败（L3-10 的同款教训：断言要能被数据解释）
+        insertLogAt(1L, 1L, new BigDecimal("20.0000"), LocalDateTime.of(2026, 12, 2, 10, 0));
 
         StockLogPageReqVO reqVO = new StockLogPageReqVO();
         // 故意不设 projectId
+        assertServiceException(() -> stockService.getStockLogPage(reqVO), STOCK_LOG_SHARDING_KEY_REQUIRED);
+
+        // 同一批数据带上 projectId 就能查到 2 条——证明拒绝只针对"缺分片键"，不是把查询功能弄坏了
+        reqVO.setProjectId(1L);
         assertEquals(2, stockService.getStockLogPage(reqVO).getTotal(),
-                "不带 projectId 时当前返回跨项目全部流水（W6 分片前应改为强制校验）");
+                "带上 projectId 后应正常返回该项目全部流水");
     }
 
     // ========== 六、一致性校验 ==========

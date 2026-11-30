@@ -122,6 +122,28 @@
           不在本处声明版本会直接解析失败——这也解释了为什么必须由本项目 BOM 接管。
         -->
         <seata.version>2.6.0</seata.version>
+        <!--
+          分库分表（ShardingSphere-JDBC，W6-P2，spec §6.3）
+          取值依据：Apache ShardingSphere 5.5.3（2026-02 发布，5.x 最新正式版）。
+          说明：基座 yudao-framework / yudao-dependencies **完全没有** shardingsphere 坐标
+          （W6-P2 实测 grep -i sharding 零命中），属「新增框架依赖」，已记 ADR-007。
+          升级时只改这一个属性。
+        -->
+        <shardingsphere.version>5.5.3</shardingsphere.version>
+        <!--
+          ANTLR 运行时（ShardingSphere 的 MySQL 语法解析器依赖）。
+          取值 4.13.2：三个约束的交集——
+            ① Seata 2.6.0 传递 org.antlr:antlr4:4.8 → 会把 antlr4-runtime 钉在 4.8，
+               ATN 序列化版本只有 3；
+            ② ShardingSphere 5.5.3 的 parser-**mysql** 用 4.13.2 工具链生成，运行期会打印
+               "ANTLR Tool version 4.13.2 ... does not match the current runtime version"，
+               低于它时会持续告警（功能可用但有版本错配风险）；
+            ③ ShardingSphere 其余**核心**解析器（SQL92/DAL）用 4.10.1 生成，要求
+               ATN 序列化版本 == 4（4.10.1 / 4.13.x 都是 4，实测；4.9.3 及以下只有 3）。
+          4.13.2 同时满足 ②③（4.10.1 能让功能跑通但会持续告警），故取其作为仲裁版本。
+          仲裁理由、现象与回归要求见 dependencyManagement 里 antlr4-runtime 条目的长注释。
+        -->
+        <antlr4-runtime.version>4.13.2</antlr4-runtime.version>
     </properties>
 
     <dependencyManagement>
@@ -1000,6 +1022,104 @@
                         <artifactId>druid</artifactId>
                     </exclusion>
                 </exclusions>
+            </dependency>
+
+            <!-- ========== 分库分表（ShardingSphere-JDBC，W6-P2，spec §6.3） ==========
+                 坐标与版本依据见 <shardingsphere.version> 处的说明；基座无任何 shardingsphere 坐标，
+                 本段是本项目 BOM 首次接管，引入理由与影响面记 ADR-007
+                 （docs/decisions/007-shardingsphere-jdbc-stock-log.md）。
+
+                 ========== 为什么除了 shardingsphere-jdbc 还要这 6 个坐标 ==========
+                 读 5.5.3 的 pom 得到的实证结论（**不要凭 5.x 旧文档猜**）：
+                   - shardingsphere-jdbc 的 5.5.3 pom 里，`shardingsphere-sharding-core`
+                     （分片规则/算法 API）与 `shardingsphere-infra-data-source-pool-hikari`
+                     （HikariCP 连接池 SPI）都是 **test 作用域**——它们**不会传递**给使用方；
+                     缺它们的结果是：`ShardingRuleConfiguration`/`StandardShardingAlgorithm`
+                     编译期找不到（W6-P2 实测：编译报"程序包不存在"），或运行期
+                     "找不到数据源连接池 SPI"；
+                   - `shardingsphere-jdbc-dialect-mysql` 只是聚合包装，它传递的 MySQL 方言
+                     （parser/binder/route/rewrite）足够，**不需要**再单独引 infra-route-mysql；
+                   - `standalone-mode-repository-memory`：规则/元数据持久化到内存（默认模式），
+                     没有它 ShardingSphere 启动即报"找不到 mode repository"；
+                   - `authority-simple`：权限 SPI 的默认实现（无它则 login/鉴权阶段 NPE）；
+                   - `infra-algorithm-key-generator-snowflake` / `-uuid`：keyGenerator 的 SPI。
+                     本项目的**主键生成不用它们**（由 MyBatis-Plus ASSIGN_ID 在应用侧生成雪花 ID），
+                     但 ShardingSphere 的算法注册表在初始化时会枚举 keyGenerator SPI，
+                     缺失会让"分片算法 == CLASS_BASED"的装配链路报 UnregisteredAlgorithm。
+                 这 6 个坐标都是 ShardingSphere 5.5.3 **同一版本**的模块，不是新框架。 -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-jdbc</artifactId>
+                <version>${shardingsphere.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-sharding-core</artifactId>
+                <version>${shardingsphere.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-jdbc-dialect-mysql</artifactId>
+                <version>${shardingsphere.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-infra-data-source-pool-hikari</artifactId>
+                <version>${shardingsphere.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-standalone-mode-repository-memory</artifactId>
+                <version>${shardingsphere.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-authority-simple</artifactId>
+                <version>${shardingsphere.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-infra-algorithm-key-generator-snowflake</artifactId>
+                <version>${shardingsphere.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-infra-algorithm-key-generator-uuid</artifactId>
+                <version>${shardingsphere.version}</version>
+            </dependency>
+            <!-- H2 连接器：**仅测试用**（单测里 ShardingSphere 直连 H2 多 schema 验证真路由）。
+                 shardingsphere-jdbc 已把它作为 compile 传递依赖带上了，此处只是把它纳入版本托管，
+                 让材料模块能在 test 作用域里再声明一次（作用域收敛）。生产包不含它。 -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-database-connector-h2</artifactId>
+                <version>${shardingsphere.version}</version>
+            </dependency>
+
+            <!-- ========== ANTLR 运行时版本仲裁（W6-P2 实证，冲突来源不是 ShardingSphere） ==========
+                 现象：ShardingSphere 只要**解析第一条 MySQL SQL**就抛
+                   `UnsupportedOperationException: java.io.InvalidClassException:
+                    org.antlr.v4.runtime.atn.ATN; Could not deserialize ATN with version 4 (expected 3)`
+                 根因（dependency:tree 实证）：
+                   - Seata 2.6.0 → seata-sqlparser-antlr → **org.antlr:antlr4:4.8** → antlr4-runtime **4.8**
+                     （4.8 的 ATNDeserializer.SERIALIZED_VERSION == 3）；
+                   - ShardingSphere 5.5.3 的 MySQL 语法解析器（parser-sql-engine-mysql）生成的 ATN
+                     是**版本 4** 序列化格式，需要 antlr4-runtime **≥ 4.10**（实测 4.10.1 的常量 == 4）。
+                   两者对"序列化版本号"的约定不同，Maven 的 near-wins 仲裁把 4.8 放到 classpath 上，
+                   于是 ShardingSphere 一解析 SQL 就炸——**不是配置问题，是二进制兼容问题**。
+                 处置：在 BOM 里把 antlr4-runtime 统一提到 **4.13.2**（= ShardingSphere 5.5.3 的
+                   MySQL 解析器所用工具链版本；实测 4.10.1/4.13.x 的 SERIALIZED_VERSION 都是 4）。
+                   不用 4.10.1 的原因：parser-mysql 是 4.13.2 生成的，运行期会持续打印
+                   "ANTLR Tool version 4.13.2 ... does not match the current runtime version 4.10.1"，
+                   功能虽可用但属于版本错配隐患。
+                 风险与验证：Seata 的 SQL 解析位于**未启用**的 undo 脏写检测路径（默认
+                   client.undo.data-validation / sql-parser-type 未开启），本项目只在 AT 分支注册/回滚
+                   用到 undo_log 读写；W6-P2 起"Seata AT 全链路单测 + 分片单测"必须同批跑绿，
+                   若将来开启 undo 数据校验需回归本仲裁。 -->
+            <dependency>
+                <groupId>org.antlr</groupId>
+                <artifactId>antlr4-runtime</artifactId>
+                <version>${antlr4-runtime.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

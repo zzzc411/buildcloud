@@ -124,6 +124,29 @@ seata:
   config:
     type: file # TC 端配置不随业务服务下发
 
+--- #################### 分库分表（bc_stock_log，spec §6.3 / D18） ####################
+#
+# ========== 一、这段配置**不替换** spring.datasource ==========
+# 基座 Dynamic Datasource（master/slave + Druid + Seata AT）继续服务其余 6 张业务表；
+# 下面 4 个「逻辑库」只是同一 MySQL 实例的 4 个 schema（D18：单机多 schema 模拟），
+# 由 StockLogShardingDataSourceConfiguration 用 HikariCP 各自建池并交给 ShardingSphere 规则引擎。
+# 决策与取舍见 ADR-007（docs/decisions/007-shardingsphere-jdbc-stock-log.md）。
+#
+# ========== 二、为什么这里不给 data-sources ==========
+# 密码只从环境变量来（AGENTS R-1）。所以**真实的 4 组连接串与密码放在 profile 配置**
+# （application-local.yaml 是模板、Nacos 可覆盖）；这里只放拓扑与开关。
+buildcloud:
+  material:
+    sharding:
+      # 分片总开关。**降级预案**（plan-w6 风险表）：置 false 即完全回到单表
+      # ruoyi-vue-pro.bc_stock_log —— 数据仍在原表，见 14-stock-log-migrate.sql 的回滚预案
+      enabled: ${BC_STOCK_LOG_SHARDING_ENABLED:true}
+      # 是否打印 ShardingSphere 改写后的 SQL（逻辑 SQL → 实际 SQL）。
+      # **生产默认关闭**：每条流水会打两条日志，压测时会变成 I/O 噪声；排障时用 Nacos 临时打开
+      sql-show: ${BC_STOCK_LOG_SHARDING_SQL_SHOW:false}
+      database-count: 4
+      table-count-per-database: 8
+
 --- #################### 定时任务相关配置 ####################
 
 xxl:

@@ -203,6 +203,77 @@
             <artifactId>caffeine</artifactId>
         </dependency>
 
+        <!--
+          分库分表：ShardingSphere-JDBC（W6-P2，spec §6.3）
+
+          ========== 为什么这是"新增依赖"而不是"补齐坐标" ==========
+          基座 yudao-framework / yudao-dependencies **完全没有** shardingsphere 坐标
+          （W6-P2 对这两个目录 grep -i sharding 零命中）。spec §6.3 点名要 ShardingSphere-JDBC，
+          因此是新引入的框架依赖，已记 ADR-007（docs/decisions/007-shardingsphere-jdbc-stock-log.md）。
+
+          ========== 版本与坐标 ==========
+          版本由 yudao-dependencies 托管（shardingsphere.version = 5.5.3），此处不写死。
+          5.5.3 的 shardingsphere-jdbc 只把 **H2 连接器 + 各数据库 infra 基础能力**作为默认传递依赖，
+          分片规则 API（shardingsphere-sharding-core）、连接池 SPI、
+          规则存储/权限/主键生成 SPI 在它的 pom 里都是 test 作用域——**不传递**。
+          所以下面这 5 个坐标必须显式声明，逐条理由写在 yudao-dependencies 的同名注释里。
+
+          ========== 使用方式（**不是**替换主数据源） ==========
+          本依赖**不接管** Spring 的 DataSource：主数据源仍是基座 Dynamic Datasource 的 master/slave
+          （Seata AT、多租户、其余 6 张业务表都依赖它）。ShardingSphere 只以
+          `java.sql.DataSource` 对象的形式由 StockLogShardingDataSourceConfiguration 手工创建
+          （规则里的 dataSources 指向同一 MySQL 实例的 pm_log_0..3 四个 schema），
+          再注入 StockLogShardingRepository 负责"算分片 → 主事务内执行"。
+          之所以不用 ShardingSphere 对 Spring Boot 的自动装配：那需要让 spring.datasource 变成
+          sharding-jdbc 驱动，会把 Seata 的 DataSourceProxy、Druid 监控、Dynamic Datasource 的 @DS
+          一起掀掉（见 ADR-007「为什么没让 ShardingSphere 接管主数据源」）。
+        -->
+        <dependency>
+            <groupId>org.apache.shardingsphere</groupId>
+            <artifactId>shardingsphere-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.shardingsphere</groupId>
+            <artifactId>shardingsphere-sharding-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.shardingsphere</groupId>
+            <artifactId>shardingsphere-jdbc-dialect-mysql</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.shardingsphere</groupId>
+            <artifactId>shardingsphere-infra-data-source-pool-hikari</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.shardingsphere</groupId>
+            <artifactId>shardingsphere-standalone-mode-repository-memory</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.shardingsphere</groupId>
+            <artifactId>shardingsphere-authority-simple</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.shardingsphere</groupId>
+            <artifactId>shardingsphere-infra-algorithm-key-generator-snowflake</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.shardingsphere</groupId>
+            <artifactId>shardingsphere-infra-algorithm-key-generator-uuid</artifactId>
+        </dependency>
+        <!--
+          ANTLR 运行时（W6-P2 实证的必要仲裁，**不是**"顺手加的依赖"）：
+          Seata 2.6.0 传递 org.antlr:antlr4:4.8，它会把 antlr4-runtime 钉在 4.8；
+          而 ShardingSphere 5.5.3 的 MySQL 语法解析器按 ATN 序列化版本 4 产出，
+          4.8 只认版本 3，表现为**第一条 SQL 解析即抛**
+          `InvalidClassException: ATN; Could not deserialize ATN with version 4 (expected 3)`。
+          版本由 yudao-dependencies 统一托管（antlr4-runtime.version = 4.10.1），此处显式声明
+          是为了让"这个模块为什么需要 4.10"在 pom 里可读（理由与回归要求见 BOM 长注释）。
+        -->
+        <dependency>
+            <groupId>org.antlr</groupId>
+            <artifactId>antlr4-runtime</artifactId>
+        </dependency>
+
         <!-- Registry 注册中心相关 -->
         <dependency>
             <groupId>com.alibaba.cloud</groupId>
@@ -231,6 +302,19 @@
         <dependency>
             <groupId>cn.iocoder.cloud</groupId>
             <artifactId>yudao-spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!--
+          H2 连接器（**test 范围**）：分片「真路由」单测用 ShardingSphere 直连 H2 多 schema，
+          验证的是一条 SQL 进来之后实际落到哪张表，而不是只断言算法常量。
+          shardingsphere-jdbc 已把 h2 与 shardingsphere-database-connector-h2 作为 compile 传递依赖带上，
+          这里显式声明一次是为了**把"测试才需要"这件事写进 pom**（依赖收敛，不依赖传递偶然性）。
+          生产走 MySQL（shardingsphere-jdbc-dialect-mysql）。
+          与 lessons L3-19 的关系：H2 必须写 `MODE=MySQL`（驼峰），否则静默退化为 REGULAR 模式。
+        -->
+        <dependency>
+            <groupId>org.apache.shardingsphere</groupId>
+            <artifactId>shardingsphere-database-connector-h2</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

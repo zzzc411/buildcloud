@@ -108,6 +108,9 @@ docs/
 | `interview/qa-bank.md` | 2026-11-25 | 生效 | 面试弹药库 v0.1（九章框架 + 二次开发叙事章） |
 | `decisions/000-template.md` | 2026-11-24 | 生效 | ADR 模板 |
 | `architecture/design-seata.md` | 2026-11-30 | 生效 | **Seata AT 跨服务设计**（场景与时序 / AT 原理 / AT vs 事务消息 vs 本地消息表 / 全局锁 / 线上排障；W6-P1） |
+| `architecture/design-async-report.md` | 2026-11-30 | 生效 | **异步报表设计**（为什么不能同步导出 / 分片广播+流式写+对象存储+通知 / EasyExcel(Fesod) 与 POI 内存对比 / 失败重试与分片断点 / 线上问题与已知限制；W6-P3） |
+| `architecture/design-sharding.md` | 2026-11-30 | 生效 | **分库分表设计**（bc_stock_log 32 片 / 分片键为什么选 project_id / 32 片怎么算 / 跨片查询为什么拒绝而非聚合 / 迁移四步+回滚预案 / 扩容取模 vs 一致性哈希 / 为什么没让 ShardingSphere 接管主数据源；W6-P2） |
 | `decisions/006-seata-at-integration.md` | 2026-11-30 | 生效 | ADR-006：引入 Apache Seata 客户端（AT，2.6.0），两自研服务显式声明 starter |
+| `decisions/007-shardingsphere-jdbc-stock-log.md` | 2026-11-30 | 生效 | ADR-007：引入 ShardingSphere-JDBC 5.5.3 但**不接管主数据源**；ANTLR 运行时仲裁 4.13.2 |
 | `archive/spec-v0.9-raw.md` | 2026-11-24 | 归档 | spec v0.9 原稿 |
 | `archive/buildcloud-spec-v1.0.md` | 2026-11-24 | 归档 | spec v1.0（被 v1.1 取代） |

@@ -368,4 +368,20 @@ public interface ErrorCodeConstants {
     ErrorCode SEATA_DEMO_DISABLED = new ErrorCode(1_102_110_003,
             "Seata 演示接口未启用（需显式设置 buildcloud.material.seata-demo.enabled=true，仅限本地）");
 
+    // ========== 分库分表：bc_stock_log 32 片 1-102-120-000（W6-P2，spec §6.3） ==========
+    /**
+     * 库存流水查询缺少分片键 project_id
+     *
+     * spec §6.3：「业务查询天然带 project_id…全局查询走异步聚合**或限制必须带项目条件**」。
+     * 本项目选**限制必须带项目条件**（理由见 docs/architecture/design-sharding.md 第 4 节），
+     * 所以"不带 project_id 的流水分页查询"不是"慢一点"，而是**拒绝**：
+     * 广播 32 片会让单次查询退化成 32 次全表扫 + 归并，还会把分片键设计的意义抹平。
+     *
+     * 这个错误码给**接口层**（`GET /stock/log/page` 不带 projectId 时返回）。
+     * 若发生在 Mapper/算法层（程序员写错 SQL），抛的是 StockLogShardingException（编程错误，
+     * 不是业务错误），两者不要混用：前者用户可纠正（补个条件），后者要改代码。
+     */
+    ErrorCode STOCK_LOG_SHARDING_KEY_REQUIRED = new ErrorCode(1_102_120_000,
+            "库存流水查询必须指定所属项目（projectId）：bc_stock_log 按 project_id 分 32 片，缺少分片键会广播全部分片");
+
 }

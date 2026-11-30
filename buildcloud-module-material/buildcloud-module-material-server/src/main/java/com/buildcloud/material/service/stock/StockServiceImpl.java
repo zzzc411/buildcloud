@@ -25,6 +25,7 @@ import java.util.UUID;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static com.buildcloud.material.enums.ErrorCodeConstants.STOCK_INBOUND_QUANTITY_INVALID;
+import static com.buildcloud.material.enums.ErrorCodeConstants.STOCK_LOG_SHARDING_KEY_REQUIRED;
 import static com.buildcloud.material.enums.ErrorCodeConstants.STOCK_NOT_EXISTS;
 import static com.buildcloud.material.enums.ErrorCodeConstants.STOCK_UPDATE_CONFLICT;
 
@@ -330,6 +331,14 @@ public class StockServiceImpl implements StockService {
 
     @Override
     public PageResult<StockLogDO> getStockLogPage(StockLogPageReqVO pageReqVO) {
+        // W6-P2（spec §6.3）：bc_stock_log 已按 project_id 分 32 片，**必须带分片键**。
+        // 不带 projectId 的分页查询在分片下等于广播 32 片（32 次扫描 + 归并），
+        // 本项目明确**拒绝**而不是"慢一点"返回：见 design-sharding.md 第 4 节的取舍。
+        if (pageReqVO.getProjectId() == null || pageReqVO.getProjectId() <= 0) {
+            // `<= 0` 也拒：0 会路由到 0 号库 0 号表（是合法分片但绝不是合法项目），
+            // 负数的路由结果取决于 floorMod 语义，属于"能跑但没人想得到"的组合——不如挡在入口
+            throw exception(STOCK_LOG_SHARDING_KEY_REQUIRED);
+        }
         return stockLogMapper.selectPage(pageReqVO);
     }
 

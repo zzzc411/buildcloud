@@ -1,0 +1,67 @@
+spring:
+  main:
+    lazy-initialization: true # 开启懒加载，加快速度
+    banner-mode: off # 单元测试，禁用 Banner
+
+--- #################### 数据库相关配置 ####################
+
+spring:
+  # 数据源配置项
+  datasource:
+    name: ruoyi-vue-pro
+    # MODE=MYSQL 让 H2 认 MySQL 方言；DATABASE_TO_UPPER=false 保持小写表名（与库表一致，
+    # 否则 @Select 里写 bc_report_job 会找不到 BC_REPORT_JOB）。
+    # LOCK_TIMEOUT 抬高到 10 秒：导出任务的状态迁移是 CAS update，
+    # 用例里若有多线程同时推进同一行，默认 1 秒级锁等待会把"排队"误判成"失败"。
+    url: jdbc:h2:mem:testdb;MODE=MySQL;DATABASE_TO_UPPER=false;NON_KEYWORDS=value;LOCK_TIMEOUT=10000; # 单元测试库
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+    druid:
+      async-init: true
+      initial-size: 1
+      max-active: 16 # 与 material/project 模块一致：并发用例需要同时持有多条连接
+  sql:
+    init:
+      # 故意只留一条 SELECT 1（见 /sql/create_tables.sql 的注释）：
+      # 报表域的表由各测试类用自己的 @Sql 脚本引入（/sql/report-test-tables.sql），
+      # 保证并行 worker 之间不抢同一个初始化文件。
+      schema-locations: classpath:/sql/create_tables.sql
+
+  # Redis 配置（本模块单测不依赖 Redis；BaseDbUnitTest 也不会装配 Redis，这里保留与基座一致的占位）
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 16379
+      database: 0
+
+mybatis-plus:
+  lazy-initialization: true
+  # report 域只有一个顶层子包 report.dal.dataobject，故一个值即可覆盖（对照 L1-1e）
+  type-aliases-package: ${yudao.info.base-package}.report.dal.dataobject
+  global-config:
+    db-config:
+      id-type: AUTO # H2 主键递增
+
+--- #################### 筑云相关配置 ####################
+
+yudao:
+  info:
+    # 取 com.buildcloud（而非某个子包）：基座 @MapperScan 以此为扫描根
+    base-package: com.buildcloud
+  # 单测不启多租户插件：ReportJobMapper 的 CAS SQL 是手写注解 SQL，
+  # 多租户插件会改写它并要求租户上下文，单测里逐条准备 TenantContextHolder 是噪声。
+  # 生产环境（application.yaml）**默认开启**多租户，不受此处影响。
+  tenant:
+    enable: false
+
+# 导出参数：单测里把批次调小（默认 5000），让"分批"在少量数据上也能被观察到；
+# max-retry-count 保持 3，与生产默认值一致（状态机用例要断言真实阈值行为）
+buildcloud:
+  report:
+    batch-size: 500
+    max-retry-count: 3
+    shard-project-limit: 200
+    zombie-minutes: 30
+    notify-template-code: report_export_done
+    scheduler-batch-limit: 20

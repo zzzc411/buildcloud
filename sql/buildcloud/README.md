@@ -16,6 +16,8 @@
 | 5 | `05-bpm-seed.sql` | BPM 业务配置种子数据：`bpm_category` 4 条施工业务分类（PROJECT/FINANCE/MATERIAL/ADMIN）、`bpm_user_group` 3 个审批人用户组 | 基座 `bpm_category`/`bpm_user_group` 表已建（`sql/mysql/bpm-*.sql`） |
 | 6 | `06-contract-approval.sql` | `bc_contract` 补审批关联列（`process_instance_id` / `approval_status`） | `03-contract.sql` 已执行 |
 | 7 | `07-material.sql` | 材料域建表：`bc_material_category`（树形目录）、`bc_material`（物料）、`bc_supplier`（供应商）、`bc_material_stock`（库存，available_qty/locked_qty/version）、`bc_requisition`（申领单）、`bc_requisition_item`（明细）、`bc_stock_log`（流水，W6 分库分表主表） | 同上（`project_id` / `material_id` 逻辑关联，不建物理外键） |
+| 8 | `13-stock-log-sharding.sql` | **`bc_stock_log` 分库分表建表**（spec §6.3）：4 个逻辑库 `pm_log_0..3` × 8 张表 = 32 片，显式 32 条幂等 `CREATE TABLE IF NOT EXISTS`（与 `07-material.sql` 第 7 节的单表定义逐列一致） | `docker/mysql/init/01-create-databases.sql` 已建 4 个 schema；12 个文件均已执行 |
+| 9 | `14-stock-log-migrate.sql` | **库存流水存量迁移**（spec §6.3 四步）：预检 → 32 条幂等 `INSERT ... SELECT`（按 `project_id % 4` / `(project_id DIV 4) % 8` 重分布）→ 5 项校验（行数/数量/分布/**逐片归属**/抽样）→ 切读清单 + **回滚预案 + 反向补齐** | `13-stock-log-sharding.sql` 已执行；**执行前必须先停写**（见脚本第 1 段） |
 
 > 后续按 spec §7.1 继续追加：`08-report.sql`（报表域 1 张）、`09-ai.sql`（AI 域 3 张 + pgvector chunk 表）。
 > 域内结构变更用 `0N-xxx-alter-YYYY-MM-DD.sql`（幂等：先查 `INFORMATION_SCHEMA` 再 `ALTER`）。

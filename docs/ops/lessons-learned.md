@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 用途 | 沉淀 W0-W8 开发过程中**真实踩到的坑**与验证过的做法，供后续 Phase、子智能体派发上下文包、面试复盘复用 |
-| 版本 | v2.0（覆盖 W0-W6P1，2026-11-30；55 条） |
+| 版本 | v2.2（覆盖 W0-W6P3，2026-11-30；62 条；新增 L3-22 依赖仲裁 / L3-23 H2 分片验证） |
 | 迭代方式 | **追加式**：每个 Phase 收尾时追加条目，不删旧条目（已失效的标记「已失效」并注明原因） |
 | 定位 | 不是教程，是「本项目在这台机器、这套基座上，什么会真的坏」的证据清单 |
 
@@ -578,6 +578,96 @@ assertQty("80", redis(p1));                          // 再断言"没被我碰�
 
 **影响面**：W6 分库分表的按 projectId 路由、任何 `shardIndex = hash % total` 的调度/扫描（对账 Job、数据迁移脚本）。**纪律**：测试红了先分清是"实现错"还是"期望值错"——这次是后者，改实现只会把正确的代码改坏。
 
+### L3-23 H2 上验证 ShardingSphere 分片：**同一 catalog 下的多个 schema 不被识别**，必须「每片一个 H2 database」（W6-P2 实证）
+
+**现象**：「用 H2 模仿单机多 schema 的 4 个逻辑库」听起来很自然：
+```java
+// 直觉做法
+CREATE SCHEMA pm_log_0; CREATE TABLE pm_log_0.bc_stock_log_0 (...);
+jdbc:h2:mem:test;MODE=MySQL;DATABASE_TO_LOWER=TRUE
+```
+结果 ShardingSphere 启动成功、规则加载成功，但**每一条 SQL** 都报
+`java.sql.SQLException: Table or view 'bc_stock_log' does not exist`。
+
+**根因**（用反射读 ShardingSphere 内部元数据确认）：它的 storage unit 元数据按 **database(catalog)** 聚合。
+同一个 H2 catalog 下的多个 schema，既不在"逻辑库"清单里、也没被登记成可路由节点，最终
+`ShardingSphereDatabase.getAllSchemas()` 返回的 schema 里 **`tables=0`**——于是所有 SQL 都找不到表。
+换成 `DATABASE_TO_LOWER=TRUE`、大写 schema 名、显式 `actualDataNodes` 全枚举，**都不起作用**（三个变体都试过）。
+
+**正解**：让每个逻辑库 = **一个独立的 H2 database**（各自一个 `jdbc:h2:mem:bc_shard_0..3` URL），
+表直接建在各自的默认 schema 上：
+```java
+// 每个分片库一个 H2 mem database
+"jdbc:h2:mem:bc_shard_" + i + ";MODE=MySQL;DB_CLOSE_DELAY=-1"
+// 连接时不指定 schema，ShardingSphere 看到的仍是 4 个独立的 dataSource + 每库 8 表
+```
+实测（`StockLogShardingRoutingIntegrationTest` 6 例全绿）：
+```
+INSERT ... VALUES (11, 1, ...)  → Actual SQL: pm_log_1 ::: INSERT INTO bc_stock_log_0 (...)
+INSERT ... VALUES (12, 4, ...)  → Actual SQL: pm_log_0 ::: INSERT INTO bc_stock_log_1 (...)
+INSERT ... VALUES (14, 31, ...) → Actual SQL: pm_log_3 ::: INSERT INTO bc_stock_log_7 (...)
+```
+「每片一个 database」与「单机多 schema」在**路由语义上等价**（都是 N 个独立 dataSource + N 张表），
+跨库归并与 SQL 改写路径与真实多库一致，所以用它验证分片是正确的。
+
+**顺带实证（顺手把 commit 里的注释一起纠了）**：H2 的 `CREATE SCHEMA x` 在 `MODE=MySQL` 下
+会把 schema 的 **catalog** 也改成 `x`——所以上面那条"直觉做法"连 `information_schema` 查询都会错位。
+**排查方法**：拿不到表时，先把 `ContextManager → MetaDataContexts → ShardingSphereDatabase` 的
+`getAllSchemas()` / `getAllTables()` 打出来，看是"没加载"还是"加载了但名字不匹配"。
+
+**另一条顺带结论（决定了守卫该放哪一层）**：ShardingSphere 对**缺分片键**的查询**不会拒绝**，
+而是把 `SELECT COUNT(1) FROM bc_stock_log` 改写成 4 库 × 8 表的 `UNION ALL` 全量扫再归并，并**成功返回**。
+所以「必须带项目条件」这条 spec 要求**不可能靠中间件配置实现**，必须在应用侧（Service/Mapper/算法）显式拒绝。
+已用 `testMissingShardingKeyIsBroadcastByShardingSphere` 把这个行为锁成回归用例——它不是"期望行为"，
+是"为什么守卫必须在应用侧"的证据。
+
+**影响面**：所有"用 H2 验证分片/多库"的测试；所有以为"配了分片键，无限定查询会报错"的错误预期。
+**纪律**：中间件的行为要**实测**后再写进设计文档与代码注释，不要按官方文档的直觉描述下结论。
+### L3-22 ShardingSphere 只解析第一条 SQL 就抛 `ATN; Could not deserialize ATN with version 4 (expected 3)`——根因在 **Seata 传递的 antlr4 4.8**（W6-P2 实证）
+
+**现象**：W6-P2 引入 ShardingSphere-JDBC 5.5.3 后，DataSource 能启动（日志 `Standalone mode started successfully`），但**任何一条 SQL**（连 INSERT 都是）立刻抛：
+```
+UnsupportedOperationException: java.io.InvalidClassException:
+  org.antlr.v4.runtime.atn.ATN; Could not deserialize ATN with version 4 (expected 3)
+```
+第一反应会怀疑"ShardingSphere 与 Spring Boot 3.5 不兼容""MySQL 方言包没引""规则配错"——**全错**，改配置改不出来。
+
+**根因**（`mvn dependency:tree` 实证）：版本冲突的一方**不是** ShardingSphere，而是 W6-P1 刚引入的 Seata：
+```
+seata-spring-boot-starter 2.6.0 → seata-all 2.6.0 → seata-sqlparser-antlr → org.antlr:antlr4:4.8
+                                                        → antlr4-runtime 4.8（SERIALIZED_VERSION = 3）
+shardingsphere-parser-sql-engine-mysql 5.5.3  ← 用 antlr4 4.13.2 工具链生成（ATN 序列化版本 = 4）
+```
+Maven 的 near-wins 仲裁把 4.8 放到 classpath 上，于是 ShardingSphere 的语法解析器一加载就炸。
+**这是二进制兼容问题，不是配置问题**——ANTLR 的 ATN 序列化格式在 4.9→4.10 之间从 3 升到 4，双向不兼容。
+
+**实测常量**（不要凭记忆，直接跑一遍）：
+```java
+System.out.println(org.antlr.v4.runtime.atn.ATNDeserializer.SERIALIZED_VERSION);
+// 4.9.3 → 3；4.10.1 / 4.13.1 / 4.13.2 → 4
+```
+
+**正解**：在**本项目 BOM**（`yudao-dependencies`）里把 `antlr4-runtime` 统一提到 **4.13.2**：
+```xml
+<antlr4-runtime.version>4.13.2</antlr4-runtime.version>
+<!-- dependencyManagement -->
+<dependency>
+  <groupId>org.antlr</groupId><artifactId>antlr4-runtime</artifactId>
+  <version>${antlr4-runtime.version}</version>
+</dependency>
+```
+* 为什么不是 4.10.1：能跑，但 `parser-mysql` 是 4.13.2 生成的，运行期会**持续**打印
+  `ANTLR Tool version 4.13.2 ... does not match the current runtime version 4.10.1`；
+* 为什么不是更高（4.13.3+）：没验证过，不引入未测版本。
+
+**风险与回归要求（必须一起记）**：Seata 的 SQL 解析用于 undo **脏写检测**（`client.undo.data-validation` / `sql-parser-type`，本项目**未启用**），所以把 antlr 提到 4.13.2 对 Seata 当前无影响；但**将来开启 undo 数据校验时必须回归**这条仲裁。因此 W6-P2 起要求「Seata AT 全链路单测 + 分片单测」**同批跑绿**。
+
+**排查方法（下次遇到类似"第一条 SQL 就炸"）**：
+1. 先看异常是不是 `InvalidClassException` / `NoSuchMethodError` / `AbstractMethodError`——这三类是**版本错配**的指纹，改配置无用；
+2. `mvn dependency:tree -Dverbose` 找**同一 groupId 的多个版本**，重点看**新引入框架之前就已存在**的传递依赖（这次是 Seata，不是 ShardingSphere）；
+3. 用 `javap`/`jar tf` 确认 jar 里的类**签名**，不要只看版本号。
+
+**影响面**：任何"解析引擎 + 另一套解析引擎"同时在 classpath 上的场景（SQL 解析、JSON、YAML、Groovy、Lombok 与编译器）。**纪律：引入解析类框架前，先跑一遍 `dependency:tree` 看有没有别的框架把同族运行时钉在低版本。**
 ### L2-19 基座 `yudao-spring-boot-starter-protection` 已自带限流，不必引 Sentinel（W5-P5 实证）
 
 **背景**：spec §6.1 写的是「网关 Sentinel 限流」，但**基座全仓 pom 无任何 sentinel 坐标**（W1 读码结论）。若直接照 spec 引 Sentinel，需要：`sentinel-spring-webmvc-v6x-adapter` + 控制台 + 规则持久化（Nacos datasource），是一笔不小的引入成本。
@@ -607,6 +697,62 @@ assertQty("80", redis(p1));                          // 再断言"没被我碰�
 3. **参与方必须开启数据源代理**（`seata.enable-auto-data-source-proxy=true`，默认开），否则业务 SQL 不会被拦截、也不会写 undo_log。
 
 **验证纪律**：**不能只看「有没有抛异常」**，必须查两样东西——① 两个库的数据是否都回滚了；② `undo_log` 里是否有记录（提交后会被清理，回滚后反而能看到）。
+
+### L2-22 MyBatis-Plus `updateById` 会**静默忽略 null 字段**——"清空某一列"永远不生效
+
+**现象**（W6-P3 单测实证）：`retryJob` 用 `updateById(DO)` 把 `progress` 置 null 表示"清空断点"，
+单测断言"人工重试后 progress 为 null"**直接红**：`expected: <null> but was: <{"shards":{"0":...}}>`。
+**根因**：MyBatis-Plus 默认 `FieldStrategy.NOT_NULL`——**null 字段不进入 SET 列表**，
+于是 `setProgress(null)` 生成的 SQL 里根本没有 `progress = NULL` 这一项，字段保持原值。
+**修复**：要"把某列置空"必须走**显式 SQL**（`@Update("UPDATE ... SET progress = NULL, ... WHERE id = ? AND status = ?")`），
+顺便还能把 CAS 条件带上，比无条件 updateById 更安全。
+**影响面**：所有"用 DO 的 null 语义表达清空"的写法——状态机重置、解绑关联、清空失败原因/文件地址。
+**通用教训**：ORM 的便利是有条件的；**"框架帮我写 SQL" 时必须验证 SQL 真的长成你以为的样子**，
+最快的办法就是写一条断言库值的单测（这也是 L3-10 的另一面）。
+
+### L2-23 服务间 Feign 调用：调用方**无 `tenant-id` 头**时，被调方要自己兜底租户 0
+
+**现象**（W6-P1/P3 均涉及）：XXL-Job / 运维脚本触发 → 报表或成本累加接口 500，堆栈是
+`NPE: TenantContextHolder 不存在租户编号`。
+**根因链**：`TenantRequestInterceptor`（Feign 出口）**只在 `TenantContextHolder` 有值时才加 `tenant-id` 头**
+（不是加 0）；被调方 `TenantContextWebFilter` 见无头就不设置上下文；随后 `TenantBaseDO` 的实体在
+`getRequiredTenantId()` 处 NPE。
+**修复**：数据归属方的 RPC Controller 显式 `TenantUtils.execute(有头用头 / 无头用 GLOBAL_TENANT_ID(0), ...)`。
+本项目是**单租户部署**，所以"无头 = 租户 0"是正确业务语义，不是"跳过租户校验"。
+**影响面**：所有被定时任务/消息消费间接调用的 RPC（报表数据源、成本归集、对账）。
+
+### L2-24 `@FeignClient` 接口上的 **default 方法不会被代理**——调它会变成调用方本地执行
+
+**现象**（W6-P3 编译期即暴露）：想用基座 `FileApi.createFile(byte[] content, String name, ...)`
+这个便捷重载上传导出文件，报 `incompatible types: String cannot be converted to CommonResult<String>`。
+**根因**：`FileApi` 里那几个多参数 `createFile(...)` 是 **default 方法**（内部 `getCheckedData()` 会就地抛异常）；
+Feign 只为**抽象方法**生成 HTTP 调用代理，default 方法调用落在调用方 JVM 里，
+既不会发请求，其错误语义（抛异常）也绕过了调用方自己的错误码与日志。
+**修复**：RPC 调用只调**接口上的抽象方法**（本例是 `createFile(FileCreateReqDTO)`），自己判 `code != 0`。
+**影响面**：任何依赖基座 api 包便捷重载的调用方（`FileApi`、部分 Api 的 default 包装方法）。
+
+### L2-25 基座 Excel 已从 EasyExcel 迁移到 **Apache Fesod**（坐标与包名都变了）
+
+**现象**：写流式导出时 `import com.alibaba.excel.EasyExcel` 找不到；
+按 EasyExcel 印象写 `org.apache.fesod.sheet.enums.ExcelTypeEnum` 也报"找不到符号"。
+**根因**：基座 `yudao-dependencies` 里 Excel 组件是 **`org.apache.fesod:fesod-sheet:2.1.0-incubating`**
+（EasyExcel 捐赠 Apache 后的产物），包名是 `org.apache.fesod.sheet.*`；
+且 `ExcelTypeEnum` 在 **`org.apache.fesod.sheet.support`**，不在 `...enums`。
+**正解**：用 `FesodSheet.write(file).excelType(ExcelTypeEnum.XLSX).inMemory(Boolean.FALSE)...build()`，
+`inMemory(false)`（默认值）才是"已写行落磁盘临时文件"的流式模式；
+**但仅换库不够**——必须复用同一个 `WriteSheet` 分多次 `write(小批)`，一次性 `doWrite(全量 List)` 照样把全部数据挂在内存里。
+**实测**：10 万行 × 5 列流式写出 3.0MB xlsx，写完后堆增长为负（`ReportExcelStreamWriterMemoryTest`）。
+**影响面**：所有做导入导出的模块；注意别照抄网上 EasyExcel 的包名。
+
+### L2-26 多租户插件只保证"**有** tenant-id 头"时的隔离；调度/脚本入口（无头）要自己比对 tenant_id
+
+**实证（W6-P3 评审）**：`bc_report_job` 的"人工重试"接口若按 id 无条件更新，
+在**无 `tenant-id` 头**（调度器/脚本调用）时多租户插件不会追加 `WHERE tenant_id = ?`，
+于是能改到**别的租户的任务**。R-8（DO extends TenantBaseDO）只保证"有租户头时条件生效"，
+**不保证"无头时安全"**——这两件事常被混为一谈。
+**正解**：凡是在服务层按主键改数据的运维/调度入口，都要**先用上下文租户比对行上的 tenant_id**，
+不一致按"记录不存在"处理（不泄露"存在但属于别人"）。
+**影响面**：retry / trigger / 对账修复 / 任何后台管理脚本入口。
 
 ---
 
