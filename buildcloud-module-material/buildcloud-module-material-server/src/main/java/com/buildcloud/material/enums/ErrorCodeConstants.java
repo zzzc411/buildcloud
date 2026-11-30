@@ -292,4 +292,80 @@ public interface ErrorCodeConstants {
     ErrorCode STOCK_DEDUCT_DRIFT_DETECTED = new ErrorCode(1_102_090_001,
             "库存扣减失败：Redis 与 DB 可用量不一致（申领单 {}，项目 {}，物料 {}，数量 {}）");
 
+    // ========== 服务保护：限流 / 缓存 1-102-100-000（W5-P5，spec §6.1 步骤①②、§6.2） ==========
+    /**
+     * 热点物料维度的限流触发（spec §6.1 步骤①「热点参数 materialId」）
+     *
+     * 与基座 {@code @RateLimiter} 的 {@code GlobalErrorCodeConstants.TOO_MANY_REQUESTS}
+     * （1-006-000-000「请求过于频繁」）分开成码，原因是两者**处置方式不同**：
+     * - 全局频繁 = 这个人在刷接口，前端应弹「你操作太快了」并提示稍后重试；
+     * - 单物料热点 = 这个物料被很多人同时申领，前端应提示「该物料当前申请较多，排队中」，
+     *   并且运维能从错误码分布里直接看出热点物料（而不是只看到一片 429）。
+     *
+     * 提示语带上物料编号与限流窗口，前端无需再查一次就能给出可读文案。
+     */
+    ErrorCode MATERIAL_RATE_LIMITED = new ErrorCode(1_102_100_000,
+            "该物料（{}）当前访问过于频繁，请稍后重试（{} 秒内最多 {} 次）");
+
+    /**
+     * 物料存在性布隆过滤器未就绪（`bf:material` 未初始化 / 正在 rebuild）
+     *
+     * 语义是「无法快速排除」而不是「物料不存在」：BF 未就绪时**不能**当成不存在直接拒绝
+     * （会把真实存在的物料误判成 404），也不应该跳过保护硬打 DB。
+     * 本错误码只在「初始化被显式关闭且没有任何已建好的过滤器」时抛出，
+     * 属于**部署/配置问题**，应由运维排查，而不是返回给终端用户当业务错误。
+     */
+    ErrorCode MATERIAL_BLOOM_NOT_READY = new ErrorCode(1_102_100_001,
+            "物料布隆过滤器尚未就绪（{}），请检查初始化配置后重建");
+
+    /**
+     * 缓存回源/重建失败
+     *
+     * 两级缓存（Caffeine + Redis）在「Redis 读失败且回源 DB 也失败」时抛出。
+     * 不静默返回空：静默空值会被写进一级缓存 60 秒，把一次 Redis 抖动放大成
+     * 「物料不存在」的 60 秒错误结论（比抛错难排查得多）。
+     */
+    ErrorCode MATERIAL_CACHE_LOAD_FAILED = new ErrorCode(1_102_100_002,
+            "物料缓存回源失败（物料 {}）");
+
+    // ========== 跨服务分布式事务：出库 + 成本归集 1-102-110-000（W6-P1，spec §6.4 Seata AT） ==========
+    /**
+     * 申领单没有可出库的明细（明细为空，或所有行数量为 0）
+     *
+     * 出库是「按明细逐行扣库存 + 回写项目成本」，没有金额可算的申领单不该产生一次全局事务——
+     * 全局事务比本地事务重得多（要注册分支、要抢全局锁），空事务只是浪费 TC 资源。
+     */
+    ErrorCode REQUISITION_OUTBOUND_ITEM_EMPTY = new ErrorCode(1_102_110_000,
+            "申领单（{}）没有可出库的明细（明细为空或数量均为 0）");
+
+    /**
+     * 项目成本归集 RPC 调用失败
+     *
+     * 承载的是「**参与方失败**」这一结果：它在全局事务内抛出 → 发起方的本地事务一并回滚
+     * → Seata 二阶段把 material 侧已扣的库存与已写的流水按 undo_log 反向补偿。
+     * 报文里带上 Feign 返回的业务错误码与消息（如 1-100-040-002 演示失败），
+     * 因为**这条异常出现在 material 的日志里**，若不带下游错误信息，排障只能去翻 project 的日志。
+     */
+    ErrorCode OUTBOUND_COST_ACCUMULATE_FAILED = new ErrorCode(1_102_110_001,
+            "项目成本归集失败（项目 {}，金额 {}）：{}");
+    /**
+     * 项目成本回冲（退料）RPC 调用失败
+     *
+     * 与 {@link #OUTBOUND_COST_ACCUMULATE_FAILED} 同一事务语义，只是方向相反（退料要把成本减回去）。
+     * 分开成两个错误码而不是复用：两者的业务含义与处置动作不同
+     * （成本没加上 → 需要补加；成本没减掉 → 需要补减），合并会让告警无法区分。
+     */
+    ErrorCode REQUISITION_RETURN_COST_FAILED = new ErrorCode(1_102_110_002,
+            "项目成本回冲失败（项目 {}，金额 {}）：{}");
+
+    /**
+     * Seata 演示接口未启用（默认关闭）
+     *
+     * 演示接口会把「出库 + 成本归集」这段全局事务链路原样暴露出来（见 SeataDemoController 的安全边界），
+     * 因此默认关闭：只有本地显式打开 {@code buildcloud.material.seata-demo.enabled=true} 才可用。
+     * 生产配置里不存在这个开关 = 永远不可用（fail-closed）——**不是**"配错就打开"，而是"不配就关闭"。
+     */
+    ErrorCode SEATA_DEMO_DISABLED = new ErrorCode(1_102_110_003,
+            "Seata 演示接口未启用（需显式设置 buildcloud.material.seata-demo.enabled=true，仅限本地）");
+
 }

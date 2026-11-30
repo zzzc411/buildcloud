@@ -29,6 +29,25 @@
             <version>${revision}</version>
         </dependency>
         <!--
+          分布式事务：Seata AT 客户端（W6-P1，spec §6.4）
+
+          ========== 参与方为什么也必须有这个依赖 ==========
+          本服务是全局事务的**参与者**（RM）：Seata 的 HTTP 拦截器要在这里把请求头里的 XID
+          绑定到当前线程，数据源要被 DataSourceProxy 包装才能写 undo_log。
+          不引 starter 的后果不是"报错"，而是**静默退化**：请求照常处理、成本照常写入，
+          但 material 侧回滚时这里没有分支可回滚 → 成本永久多算。这是本 Phase 最危险的一类错配。
+
+          ========== 依赖口径 ==========
+          与 buildcloud-module-material-server 完全一致（新引入的框架依赖，基座无此坐标）：
+          只用 org.apache.seata:seata-spring-boot-starter（版本由 yudao-dependencies 托管），
+          **不要**混入 io.seata:* / spring-cloud-starter-alibaba-seata。
+          引入理由与影响面见 ADR-006（docs/decisions/006-seata-at-integration.md）。
+        -->
+        <dependency>
+            <groupId>org.apache.seata</groupId>
+            <artifactId>seata-spring-boot-starter</artifactId>
+        </dependency>
+        <!--
           基座 bpm-api：立项审批（W3-P4）
 
           仅引 api 模块（接口 + DTO + 枚举 + 事件基类），**不引 bpm-server**——

@@ -104,5 +104,7 @@ docs/
 | `ops/lessons-learned.md` | 2026-11-26 | 生效（v1.0，追加式） | **实战经验与踩坑记录**（环境/基座/流程三类，W0-W2 沉淀；派发上下文包必读） |
 | `interview/qa-bank.md` | 2026-11-25 | 生效 | 面试弹药库 v0.1（九章框架 + 二次开发叙事章） |
 | `decisions/000-template.md` | 2026-11-24 | 生效 | ADR 模板 |
+| `architecture/design-seata.md` | 2026-11-30 | 生效 | **Seata AT 跨服务设计**（场景与时序 / AT 原理 / AT vs 事务消息 vs 本地消息表 / 全局锁 / 线上排障；W6-P1） |
+| `decisions/006-seata-at-integration.md` | 2026-11-30 | 生效 | ADR-006：引入 Apache Seata 客户端（AT，2.6.0），两自研服务显式声明 starter |
 | `archive/spec-v0.9-raw.md` | 2026-11-24 | 归档 | spec v0.9 原稿 |
 | `archive/buildcloud-spec-v1.0.md` | 2026-11-24 | 归档 | spec v1.0（被 v1.1 取代） |

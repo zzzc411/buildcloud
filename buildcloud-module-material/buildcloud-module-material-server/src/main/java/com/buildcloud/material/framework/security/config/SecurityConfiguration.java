@@ -1,6 +1,7 @@
 package com.buildcloud.material.framework.security.config;
 
 import cn.iocoder.yudao.framework.security.config.AuthorizeRequestsCustomizer;
+import com.buildcloud.material.controller.seata.SeataDemoController;
 import com.buildcloud.material.enums.ApiConstants;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -33,6 +34,10 @@ public class SecurityConfiguration {
                 registry.requestMatchers(ApiConstants.PREFIX + "/**").permitAll();
                 // 健康检查：验证网关路由与 Nacos 注册链路
                 registry.requestMatchers(buildAdminApi("/buildcloud-material/health")).permitAll();
+                // Seata 演示接口（W6-P1）：**刻意单独一行、默认注释掉**。
+                // 打开它 = 开放「任意扣库存 + 写成本」的无鉴权入口，只允许在本地联调时临时打开；
+                // 与 buildcloud.material.seata-demo.enabled 共同构成两道闸（见 SeataDemoController）。
+                // registry.requestMatchers(SeataDemoController.PATH_PREFIX + "/**").permitAll();
             }
 
         };

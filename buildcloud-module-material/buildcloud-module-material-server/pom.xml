@@ -30,6 +30,50 @@
         </dependency>
 
         <!--
+          依赖服务：buildcloud-project-api（W6-P1 Seata AT 跨服务场景）
+
+          用途：ProjectCostApi（/rpc-api/buildcloud-project/cost/accumulate）——出库后把材料成本
+          累加到项目成本归集。只引 api 模块（接口 + DTO + 常量），**不引 project-server**，
+          与 bpm-api / system-api 同口径（业务服务不感知对方实现，只走 /rpc-api）。
+
+          为什么必须显式声明（AGENTS §6.4「不猜依赖」）：
+          project-api 不会由 material-api 传递过来（两者是平行模块），而 RpcConfiguration 的
+          @EnableFeignClients 显式列出了 ProjectCostApi.class，缺坐标就编译不过——
+          这是 lessons L2-15「加了依赖还不够，还要显式 EnableFeignClients」的**前半句**
+          （这里是"要显式 EnableFeignClients，所以必须有坐标"）。
+
+          版本随 ${revision}，未引入任何新的外部依赖。
+        -->
+        <dependency>
+            <groupId>com.buildcloud</groupId>
+            <artifactId>buildcloud-module-project-api</artifactId>
+            <version>${revision}</version>
+        </dependency>
+
+        <!--
+          分布式事务：Seata AT 客户端（W6-P1，spec §6.4）
+
+          ========== 为什么这是"新增依赖"而不是"补齐坐标" ==========
+          基座 yudao-framework / yudao-dependencies **完全没有** Seata 坐标（W6-P1 实测：
+          对这两个目录 grep -i seata 零命中）。Seata 在基座里只是 script/seata/ 下的**可选接入材料**，
+          不属于默认构建。本项目要落地 spec §6.4，因此是新引入的框架依赖，已记 ADR-006。
+
+          ========== 坐标与版本的三个坑（都来自基座 script/seata/dependencies.xml） ==========
+          1. 只能用 org.apache.seata:seata-spring-boot-starter（2.6.0）。**不要**再用
+             spring-cloud-starter-alibaba-seata 或 io.seata:* 旧坐标——seata-all 2.6.0 自带
+             io.seata 兼容类（Dynamic Datasource 4.6 代理数据源时要用 io.seata.rm.datasource.DataSourceProxy），
+             两套坐标并存会重复类且行为不确定；
+          2. **不能**依赖 Spring Cloud Alibaba BOM 的版本（那里是 2.5.0 且并不托管 org.apache.seata）；
+          3. druid 降级：Seata 传递 druid 1.2.25，路径比项目 Druid starter 短，会把项目版本降级——
+             排除在 yudao-dependencies 的 BOM 里统一做（本模块不重复写 exclusion）。
+          版本由 yudao-dependencies 托管（seata.version），此处不写死。
+        -->
+        <dependency>
+            <groupId>org.apache.seata</groupId>
+            <artifactId>seata-spring-boot-starter</artifactId>
+        </dependency>
+
+        <!--
           基座 bpm-api：申领审批（W4-P5）
 
           仅引 api 模块（接口 + DTO + 枚举 + 事件基类），**不引 bpm-server**——理由与
@@ -127,6 +171,36 @@
         <dependency>
             <groupId>cn.iocoder.cloud</groupId>
             <artifactId>yudao-spring-boot-starter-rpc</artifactId>
+        </dependency>
+
+        <!--
+          服务保护（W5-P5 限流）：基座 @RateLimiter = Redisson RRateLimiter 分布式令牌桶 + AOP
+          自动装配（YudaoRateLimiterConfiguration，见该模块
+          META-INF/spring/...AutoConfiguration.imports）。
+
+          为什么必须显式声明：starter-protection 的 pom 里 web starter 是 provided、
+          lock4j 是 optional，只有 redis 是传递依赖；本模块不声明它就拿不到 RateLimiterAspect。
+          这是「启用基座既有能力」，没有引入任何新的第三方坐标（基座模块，版本随 ${revision}）。
+
+          与 spec §6.1 步骤① 的措辞差异（spec 写「网关 Sentinel 限流」）见
+          docs/plans/plan-w5-concurrent-v2.md 的 Phase 5「与 spec 的差异说明」。
+        -->
+        <dependency>
+            <groupId>cn.iocoder.cloud</groupId>
+            <artifactId>yudao-spring-boot-starter-protection</artifactId>
+        </dependency>
+
+        <!--
+          一级缓存（W5-P5 两级缓存）：Caffeine。
+
+          **不是新增依赖**：坐标已由 spring-boot-dependencies 托管（本机 ali_repo 为 3.2.4），
+          yudao-gateway/pom.xml 早就是同款写法（该处不写版本号，注释说明是为规避 IB5PXW 告警）。
+          本模块需要它的原因不同：com.buildcloud.material.framework.cache 下的两级缓存
+          直接调 Caffeine#newBuilder()（spec v1.2 §6.2 原文点名 Caffeine 作为一级缓存）。
+        -->
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
         </dependency>
 
         <!-- Registry 注册中心相关 -->

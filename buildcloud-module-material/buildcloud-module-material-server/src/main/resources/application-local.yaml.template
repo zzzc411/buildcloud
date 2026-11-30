@@ -65,8 +65,16 @@ spring:
         pool-prepared-statements: true # 是否开启 PreparedStatement 缓存
         max-pool-prepared-statement-per-connection-size: 20 # 每个连接缓存的 PreparedStatement 数量
       primary: master
+      # ---------- Seata AT（W6-P1，spec §6.4）----------
+      # seata/seata-mode：开启 Dynamic Datasource 的 Seata 支持（AT 模式），
+      # 它会给**标了 seata: true 的数据源**包上 Seata 的 DataSourceProxy。
+      # 与 seata.enable-auto-data-source-proxy=false 是一对：代理只能有一层（见 application.yaml 的说明）。
+      seata: true
+      seata-mode: AT
       datasource:
         master:
+          # 参与 AT：被 Dynamic Datasource 包上 Seata 的 DataSourceProxy，本地事务提交时注册分支 + 写 undo_log
+          seata: true
           url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:13306}/${MYSQL_DATABASE:ruoyi-vue-pro}?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true # MySQL 8.X 连接；HOST/PORT/DB 由环境变量注入
           username: ${MYSQL_USER:yudao} # 数据库账号，环境变量 MYSQL_USER
           password: ${MYSQL_PASSWORD} # 数据库密码，环境变量 MYSQL_PASSWORD（无默认值，必须注入）

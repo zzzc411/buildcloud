@@ -90,4 +90,26 @@ public interface MaterialMapper extends BaseMapperX<MaterialDO> {
         return selectList(MaterialDO::getCategoryId, categoryId);
     }
 
+    /**
+     * 分批扫描主键（供布隆过滤器全量重建，W5-P5）
+     *
+     * ========== 三个必须守住的细节 ==========
+     *
+     * 1. **只 select `id`**：布隆过滤器只需要主键。把整行拉回来（含 name/spec/remark 等
+     *    varchar）会让百万行的 ResultSet 在客户端攒出几百 MB，是"分批了但仍然 OOM"的典型；
+     * 2. **按 id 排序 + LIMIT offset**：B+ 树主键索引天然有序，`WHERE id > lastId ORDER BY id LIMIT n`
+     *    会比 `LIMIT offset, n` 快得多；但这里用 offset 是为了**接口简单**
+     *    （loader 签名 `(offset, limit)`），物料表量级（万级）下 offset 的性能损失可忽略，
+     *    真正上线到百万级时再改成游标（`selectIdBatchAfter(lastId, limit)`）；
+     * 3. **逻辑删除插件自动加 `deleted = 0`**：已删物料不该进过滤器（否则"已删的 id"
+     *    永远被判"可能存在"，等于过滤器对这些 id 完全失效——这正是任务书要求的
+     *    "BF 说存在但 DB 没有 → 正常走 DB 查询返回 null" 的兜底路径，虽正确但浪费）。
+     *
+     * @param offset 偏移量
+     * @param limit  条数
+     * @return 主键列表（空列表 = 没有更多数据）
+     */
+    @Select("SELECT id FROM bc_material WHERE deleted = 0 ORDER BY id LIMIT #{limit} OFFSET #{offset}")
+    List<Long> selectIdBatch(@Param("offset") int offset, @Param("limit") int limit);
+
 }

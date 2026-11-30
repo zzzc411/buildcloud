@@ -11,7 +11,9 @@ import cn.iocoder.yudao.framework.common.exception.ErrorCode;
  * 段位内编号约定（与 contract 子域同构，便于两个子域对照阅读）：
  * - 000 段：项目主体（bc_project）crud 与状态机；
  * - 010 段：里程碑（bc_project_milestone）；
- * - 020 段：项目成员（bc_project_member）。
+ * - 020 段：项目成员（bc_project_member）；
+ * - 030 段：立项审批（bc_project.process_instance_id / approval_status）；
+ * - 040 段：成本归集（bc_project_cost，W6-P1 Seata AT 参与方）。
  *
  * @author buildcloud
  */
@@ -70,5 +72,32 @@ public interface ErrorCodeConstants {
      * 典型场景：项目已重新发起新流程，旧流程的迟到回调到达——必须丢弃而不是按旧结果覆盖。
      */
     ErrorCode PROJECT_APPROVAL_PROCESS_INSTANCE_MISMATCH = new ErrorCode(1_100_030_003, "审批回调与当前流程实例不匹配（回调 {}，当前 {}），已忽略");
+
+    // ========== 成本归集 1-100-040-000（W6-P1，spec §6.4 Seata AT 参与方） ==========
+    /**
+     * 成本归集参数非法（项目为空 / 成本类型不在枚举内）
+     *
+     * 用**业务错误码**而不是 {@code IllegalArgumentException}：
+     * 参与方抛出的异常会经 Feign 传回发起方，业务错误码能被原样解码成 {@code CommonResult.code}，
+     * 发起方与排障人员因此能直接看到「哪一步失败、为什么失败」；
+     * 裸 RuntimeException 只有一个 500 和一段 stack，定位成本高得多。
+     */
+    ErrorCode PROJECT_COST_PARAM_INVALID = new ErrorCode(1_100_040_000, "成本归集参数不正确（项目 [{}]，成本类型 [{}]）");
+    /**
+     * 累加金额为 0
+     *
+     * 0 元累加没有业务意义，却会**凭空建出一行金额为 0 的归集记录**并占用全局锁；
+     * 直接拒绝比"允许并落一行 0"更干净（也避免 W6 Phase 3 报表里出现 0 元成本行）。
+     */
+    ErrorCode PROJECT_COST_AMOUNT_ZERO = new ErrorCode(1_100_040_001, "成本累加金额不能为 0");
+    /**
+     * **演示用：参与方按入参故意失败**（{@code ProjectCostAccumulateReqDTO#throwWhen = true}）
+     *
+     * 这条错误码存在的唯一目的是让「跨服务全局回滚」可演示、可测试：
+     * 参与方在**校验通过之后、写库之前**抛它，于是「发起方已扣库存、参与方未写成本」的中断态
+     * 必然出现，由 Seata 二阶段回滚发起方——只有真的进入过这个中间态，回滚才算被验证过。
+     * 生产链路没有任何调用方会传 throwWhen=true（只有集成测试与本地演示）。
+     */
+    ErrorCode PROJECT_COST_DEMO_THROW = new ErrorCode(1_100_040_002, "【演示】Seata 参与方故意失败，用于验证跨服务全局回滚（projectId={}，amount={}）");
 
 }

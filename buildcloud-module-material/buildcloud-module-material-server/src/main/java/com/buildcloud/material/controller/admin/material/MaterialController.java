@@ -3,6 +3,8 @@ package com.buildcloud.material.controller.admin.material;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
+import cn.iocoder.yudao.framework.ratelimiter.core.annotation.RateLimiter;
+import cn.iocoder.yudao.framework.ratelimiter.core.keyresolver.impl.UserRateLimiterKeyResolver;
 import com.buildcloud.material.controller.admin.material.vo.MaterialPageReqVO;
 import com.buildcloud.material.controller.admin.material.vo.MaterialRespVO;
 import com.buildcloud.material.controller.admin.material.vo.MaterialSaveReqVO;
@@ -23,6 +25,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.concurrent.TimeUnit;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 
@@ -73,6 +77,8 @@ public class MaterialController {
     @Operation(summary = "获得物料")
     @Parameter(name = "id", description = "编号", required = true, example = "1024")
     @PreAuthorize("@ss.hasPermission('material:material:query')")
+    @RateLimiter(time = 1, timeUnit = TimeUnit.SECONDS, count = 200,
+            keyResolver = UserRateLimiterKeyResolver.class)
     public CommonResult<MaterialRespVO> getMaterial(@RequestParam("id") Long id) {
         MaterialDO material = materialService.getMaterial(id);
         return success(BeanUtils.toBean(material, MaterialRespVO.class));

@@ -93,6 +93,37 @@ easy-trans:
 
 --- #################### MQ 消息队列相关配置 ####################
 
+--- #################### 分布式事务（Seata AT）相关配置 ####################
+#
+# 依据 spec v1.2 §6.4 + plan-w6 Phase 1；坐标与配置口径取自基座自带材料
+# script/seata/seata.yaml（只读参考，未修改基座任何文件）。
+#
+# ========== 本服务是「参与方」（RM），不是发起方 ==========
+# 全局事务的发起方是 buildcloud-material-server（@GlobalTransactional 在 SeataOutboundServiceImpl 上）；
+# 本服务只负责「加入」：靠 Seata 的 HTTP 拦截器把请求头 TX_XID 绑到当前线程，
+# 然后本地事务提交时向 TC 注册分支 + 写 undo_log。因此：
+#   - 本服务**没有** @GlobalTransactional；
+#   - client.http.interceptor-enabled 必须保持默认 true（这是"能接住 XID"的前提，
+#     关掉它 = 每个 RPC 都当成独立事务提交，发起方回滚时这里已经落地，成本永久多算）。
+seata:
+  enabled: true
+  application-id: ${spring.application.name} # 与 Nacos 服务名一致，便于在 TC 控制台按服务看分支
+  # 事务分组：**必须与 material 侧完全相同**，否则两边去不同的 TC 逻辑集群，
+  # 表现是"发起方在自己的 TC 找不到参与方的分支"→ 回滚时漏掉本服务。
+  tx-service-group: buildcloud_tx_group
+  # 数据源代理由 Dynamic Datasource 负责（见 application-local.yaml 的 dynamic.seata），
+  # 这里必须关掉 Seata 自己的代理，否则同一个 DataSource 会被包两层：undo_log 写两份、回滚时找不到分支。
+  enable-auto-data-source-proxy: false
+  service:
+    vgroup-mapping:
+      buildcloud_tx_group: default # 事务分组 -> TC 集群名
+    grouplist:
+      default: ${SEATA_SERVER_ADDR:127.0.0.1:8091} # TC 地址（bc-seata 容器 8091 映射到宿主机 8091）
+  registry:
+    type: file # 直连 grouplist（本地开发）；服务注册发现仍走 Nacos，不受影响
+  config:
+    type: file # TC 端配置不随业务服务下发
+
 --- #################### 定时任务相关配置 ####################
 
 xxl:

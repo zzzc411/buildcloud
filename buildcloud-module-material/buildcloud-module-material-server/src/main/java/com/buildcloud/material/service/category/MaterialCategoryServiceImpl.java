@@ -8,8 +8,10 @@ import com.buildcloud.material.controller.admin.category.vo.MaterialCategoryResp
 import com.buildcloud.material.controller.admin.category.vo.MaterialCategorySaveReqVO;
 import com.buildcloud.material.dal.dataobject.category.MaterialCategoryDO;
 import com.buildcloud.material.dal.mysql.category.MaterialCategoryMapper;
+import com.buildcloud.material.framework.cache.service.MaterialCacheService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.validation.annotation.Validated;
 
@@ -63,9 +65,18 @@ public class MaterialCategoryServiceImpl implements MaterialCategoryService {
     @Resource
     private MaterialCategoryMapper materialCategoryMapper;
 
+    /**
+     * 目录树两级缓存门面（W5-P5，spec §6.2「目录树」一行）
+     *
+     * 与 {@code MaterialServiceImpl} 同款：允许为 null。
+     * 既有单测（如 {@code MaterialCategoryServiceImplTest}）用 `@Import` 起极小上下文、不含 Redis，
+     * 硬依赖会让它们集体打红；为 null 时退化直查 DB（行为与 W4 一致）。
+     */
+    @Autowired(required = false)
+    private MaterialCacheService materialCacheService;
+
     @Override
-    public Long createCategory(MaterialCategorySaveReqVO createReqVO) {
-        // 归一化父节点：前端不传或传 null 一律视为根节点（0），
+    public Long createCategory(MaterialCategorySaveReqVO createReqVO) {        // 归一化父节点：前端不传或传 null 一律视为根节点（0），
         // 避免库里同时存在 parent_id = null 与 = 0 两种"根"，导致查子节点漏数据
         Long parentId = normalizeParentId(createReqVO.getParentId());
         // 校验父目录存在（根节点的父不需要校验）
@@ -82,6 +93,8 @@ public class MaterialCategoryServiceImpl implements MaterialCategoryService {
             category.setSort(0);
         }
         materialCategoryMapper.insert(category);
+        // 目录树缓存失效（W5-P5）：**先更新 DB 再删缓存**（spec §6.2 双写一致性）
+        evictCatalogCache();
         // 返回
         return category.getId();
     }
@@ -104,6 +117,7 @@ public class MaterialCategoryServiceImpl implements MaterialCategoryService {
         MaterialCategoryDO updateObj = BeanUtils.toBean(updateReqVO, MaterialCategoryDO.class);
         updateObj.setParentId(parentId);
         materialCategoryMapper.updateById(updateObj);
+        evictCatalogCache();
     }
 
     @Override
@@ -118,6 +132,7 @@ public class MaterialCategoryServiceImpl implements MaterialCategoryService {
         }
         // 删除
         materialCategoryMapper.deleteById(id);
+        evictCatalogCache();
     }
 
     @Override
@@ -137,11 +152,28 @@ public class MaterialCategoryServiceImpl implements MaterialCategoryService {
 
     @Override
     public List<MaterialCategoryRespVO> getCategoryTree() {
-        List<MaterialCategoryDO> all = materialCategoryMapper.selectListOrderByTree();
+        // 走两级缓存（W5-P5）：`pm:catalog:all`，含防击穿（逻辑过期+锁重建）/
+        // 防雪崩（TTL+抖动）/ 防穿透（空值哨兵）。退化路径直查 DB。
+        List<MaterialCategoryDO> all = materialCacheService != null
+                ? materialCacheService.getCatalog()
+                : materialCategoryMapper.selectListOrderByTree();
         if (CollUtil.isEmpty(all)) {
             return new ArrayList<>();
         }
         return buildTree(all);
+    }
+
+    /**
+     * 删除目录树缓存（写操作之后调用）
+     *
+     * 抽成方法而不是在 3 处各写一遍 `if (materialCacheService != null) ...`：
+     * 空判断散落 3 处，下一个人加第 4 个写操作时极易漏掉一处——
+     * 而"漏删缓存"的表现是"目录改了但页面不刷新"，属于最难自查的一类缺陷。
+     */
+    private void evictCatalogCache() {
+        if (materialCacheService != null) {
+            materialCacheService.evictCatalog();
+        }
     }
 
     // ========== 建树 ==========

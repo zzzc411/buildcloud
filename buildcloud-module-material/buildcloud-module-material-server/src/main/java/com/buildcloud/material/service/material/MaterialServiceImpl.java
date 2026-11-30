@@ -7,8 +7,10 @@ import com.buildcloud.material.controller.admin.material.vo.MaterialSaveReqVO;
 import com.buildcloud.material.dal.dataobject.material.MaterialDO;
 import com.buildcloud.material.dal.mysql.category.MaterialCategoryMapper;
 import com.buildcloud.material.dal.mysql.material.MaterialMapper;
+import com.buildcloud.material.framework.cache.service.MaterialCacheService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.validation.annotation.Validated;
 
@@ -41,6 +43,24 @@ public class MaterialServiceImpl implements MaterialService {
     @Resource
     private MaterialCategoryMapper materialCategoryMapper;
 
+    /**
+     * 布隆过滤器 + 两级缓存门面（W5-P5，spec §6.1 步骤②、§6.2）
+     *
+     * ========== 为什么允许为 null（而生产环境一定有） ==========
+     *
+     * W4 及之前的单测（如 {@code MaterialServiceImplTest}）用
+     * `@Import(MaterialServiceImpl.class)` 只装配 Service + Mapper + H2，
+     * **上下文里没有 Redis**。若这里是硬依赖（`@Resource` 且必然注入），
+     * 那些既有测试会集体 `NoSuchBeanDefinitionException` —— 用一个新功能把几十个老用例打红，
+     * 违背 R-5 的精神（受影响的单测要么通过、要么明确说明为什么改）。
+     *
+     * 因此用 `@Autowired(required = false)`：完整上下文里存在（生产/集成测试），
+     * 极小上下文里为 null，退化路径是**直查 DB**（行为等同 W4，正确性不变，只是少了缓存收益）。
+     * 退化路径必须保留"抛 MATERIAL_NOT_EXISTS"的业务语义，见各方法。
+     */
+    @Autowired(required = false)
+    private MaterialCacheService materialCacheService;
+
     @Override
     public Long createMaterial(MaterialSaveReqVO createReqVO) {
         // 校验物料编码唯一（新增不排除自身）
@@ -50,6 +70,12 @@ public class MaterialServiceImpl implements MaterialService {
         // 插入
         MaterialDO material = BeanUtils.toBean(createReqVO, MaterialDO.class);
         materialMapper.insert(material);
+        // 新增后：异步加入布隆过滤器 + 清掉可能存在的空值哨兵（W5-P5）
+        // 必须在 insert 成功之后：先加 BF 再 insert 失败的话，过滤器里多一个"可能存在"的
+        // 幽灵 id（布隆过滤器无法删除元素，只能靠 rebuild 校正）
+        if (materialCacheService != null) {
+            materialCacheService.afterMaterialCreated(material.getId());
+        }
         // 返回
         return material.getId();
     }
@@ -65,6 +91,13 @@ public class MaterialServiceImpl implements MaterialService {
         // 更新
         MaterialDO updateObj = BeanUtils.toBean(updateReqVO, MaterialDO.class);
         materialMapper.updateById(updateObj);
+        // 双写一致性（spec §6.2）：**先更新 DB 再删缓存**。
+        // 顺序反了（先删缓存再更新 DB）会在两者之间把旧值重新加载进缓存，
+        // 而这个旧值要等逻辑过期才会被纠正——见 MaterialCacheService#evictMaterial 的说明。
+        if (materialCacheService != null) {
+            materialCacheService.evictMaterial(updateReqVO.getId());
+            materialCacheService.evictCatalogOnMaterialChanged();
+        }
     }
 
     @Override
@@ -73,11 +106,27 @@ public class MaterialServiceImpl implements MaterialService {
         validateMaterialExists(id);
         // 删除
         materialMapper.deleteById(id);
+        // 删除后清缓存：不清的话"刚删的物料"在 TTL 内仍能查到（比"查不到刚建的"更严重）
+        if (materialCacheService != null) {
+            materialCacheService.evictMaterial(id);
+            materialCacheService.evictCatalogOnMaterialChanged();
+        }
     }
 
+    /**
+     * 按 id 查询物料（W5-P5 起走「限流 → 布隆过滤器 → 两级缓存 → DB」）
+     *
+     * 契约不变：**查不到返回 null，不抛错**（与 W4 一致）。
+     * `MaterialController#getMaterial` 依赖这个契约，`validateMaterialExists` 也依赖它
+     * 决定是否抛 {@code MATERIAL_NOT_EXISTS}——两处语义不能混。
+     */
     @Override
     public MaterialDO getMaterial(Long id) {
-        return materialMapper.selectById(id);
+        // 退化路径：极小上下文（不含 Redis 的老单测）直查 DB，行为与 W4 完全一致
+        if (materialCacheService == null) {
+            return materialMapper.selectById(id);
+        }
+        return materialCacheService.getMaterial(id);
     }
 
     @Override

@@ -114,6 +114,14 @@
         <!-- https://mvnrepository.com/artifact/com.alibaba/dashscope-sdk-java -->
         <!-- 注意：显式声明，覆盖 TinyFlow（agents-flex-image-qwen）间接引入的 2.18.2 -->
         <dashscope-sdk.version>2.23.6</dashscope-sdk.version>
+        <!--
+          分布式事务（Seata AT，W6-P1，spec §6.4）
+          取值依据：基座 yudao-cloud master-jdk17 自带的可选接入材料 script/seata/dependencies.xml
+          指定 org.apache.seata:seata-spring-boot-starter **2.6.0**（不是 spring-cloud-alibaba BOM 里的 2.5.0）。
+          说明：Spring Cloud Alibaba 2025.0.0.0 的 BOM **不托管** org.apache.seata 坐标，
+          不在本处声明版本会直接解析失败——这也解释了为什么必须由本项目 BOM 接管。
+        -->
+        <seata.version>2.6.0</seata.version>
     </properties>
 
     <dependencyManagement>
@@ -962,6 +970,36 @@
                 <groupId>com.tencentcloudapi</groupId>
                 <artifactId>tencentcloud-sdk-java-tts</artifactId> <!-- 腾讯云语音合成 -->
                 <version>${tencentcloud-sdk.version}</version>
+            </dependency>
+
+            <!-- ========== 分布式事务（Seata AT，W6-P1，spec §6.4） ==========
+                 坐标与版本依据基座自带材料 script/seata/dependencies.xml（只读参考，未修改）：
+                   - 只能用 org.apache.seata:seata-spring-boot-starter，**不要**引入
+                     spring-cloud-starter-alibaba-seata 或 io.seata:* 旧坐标：seata-all 2.6.0 自带
+                     io.seata 兼容类（Dynamic Datasource 4.6 需要 io.seata.rm.datasource.DataSourceProxy），
+                     两套坐标同时存在会重复且冲突；
+                   - 版本由本 BOM 显式托管，**不跟** spring-cloud-alibaba BOM 的 2.5.0
+                     （基座 README 的框架版本表也是 2.5.0，但材料文档要求 2.6.x；此处对齐材料的 2.6.0，
+                      升级时只改这一个属性）。
+                 为什么是"新增依赖"而不是"补齐漏掉的坐标"（对照 AGENTS §6.4）：
+                   基座 yudao-framework / yudao-dependencies **完全没有** Seata 坐标（W6-P1 实测 grep 无命中），
+                   Seata 在基座里是 script/seata/ 的**可选接入材料**，不属于默认构建。
+                   本项目的引入理由与影响面已记 ADR-006（docs/decisions/006-seata-at-integration.md）。 -->
+            <dependency>
+                <groupId>org.apache.seata</groupId>
+                <artifactId>seata-spring-boot-starter</artifactId>
+                <version>${seata.version}</version>
+                <exclusions>
+                    <!--
+                      排除 Seata 传递的 druid 1.2.25：它的路径比本项目 Druid starter 更短，会把项目
+                      原有的 druid（${druid.version}）降级。排除后 Seata 的 SQL 解析继续用项目 Druid。
+                      （与基座 script/seata/dependencies.xml 的口径一致）
+                    -->
+                    <exclusion>
+                        <groupId>com.alibaba</groupId>
+                        <artifactId>druid</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
         </dependencies>
     </dependencyManagement>
