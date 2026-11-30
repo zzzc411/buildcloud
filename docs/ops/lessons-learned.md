@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 用途 | 沉淀 W0-W8 开发过程中**真实踩到的坑**与验证过的做法，供后续 Phase、子智能体派发上下文包、面试复盘复用 |
-| 版本 | v1.9（覆盖 W0-W5P3，2026-11-28；51 条） |
+| 版本 | v2.0（覆盖 W0-W6P1，2026-11-30；55 条） |
 | 迭代方式 | **追加式**：每个 Phase 收尾时追加条目，不删旧条目（已失效的标记「已失效」并注明原因） |
 | 定位 | 不是教程，是「本项目在这台机器、这套基座上，什么会真的坏」的证据清单 |
 
@@ -577,6 +577,36 @@ assertQty("80", redis(p1));                          // 再断言"没被我碰�
 或者干脆用 `projectId = 0/1` 之外的值，并在注释里写明 `floorMod` 的结果。
 
 **影响面**：W6 分库分表的按 projectId 路由、任何 `shardIndex = hash % total` 的调度/扫描（对账 Job、数据迁移脚本）。**纪律**：测试红了先分清是"实现错"还是"期望值错"——这次是后者，改实现只会把正确的代码改坏。
+
+### L2-19 基座 `yudao-spring-boot-starter-protection` 已自带限流，不必引 Sentinel（W5-P5 实证）
+
+**背景**：spec §6.1 写的是「网关 Sentinel 限流」，但**基座全仓 pom 无任何 sentinel 坐标**（W1 读码结论）。若直接照 spec 引 Sentinel，需要：`sentinel-spring-webmvc-v6x-adapter` + 控制台 + 规则持久化（Nacos datasource），是一笔不小的引入成本。
+
+**实证发现（先查再引依赖，AGENTS §6.4）**：基座有 `yudao-spring-boot-starter-protection`，AutoConfiguration 已注册 4 个组件：
+- **`@RateLimiter`** —— 基于 **Redisson `RRateLimiter`（分布式令牌桶）**，支持 5 种 Key 解析器（默认/用户/IP/节点/**SpEL 表达式**），超限抛 `TOO_MANY_REQUESTS` + 可自定义 message；
+- Idempotent（幂等）、Lock4j（分布式锁）、ApiSignature 也在其中。
+
+**结论**：「接口级限流」用基座 `@RateLimiter(keyResolver=Expression, keyArg="#materialId")` 即可；**热点参数限流**再叠加一个 Redis+Lua 计数器（本模块自研 `HotspotRateLimiter`）。
+**代价（如实记）**：Sentinel 特有的**熔断降级、规则可视化配置、Nacos 规则持久化、簇点链路监控**当前没有；生产环境仍应上 Sentinel。
+
+**教训**：**遇到「spec 要求 X」时，先查基座有没有等价能力**——这不仅省依赖，还能在面试里讲「为什么没有盲从文档」。
+
+### L2-20 Seata 2.6 的坐标与版本不在 Spring Cloud Alibaba BOM 里
+
+**现象**：想用 Seata AT，按直觉加 `spring-cloud-starter-alibaba-seata` 或 `io.seata:seata-spring-boot-starter` → 解析失败或拉不到。
+**根因**：① Spring Cloud Alibaba 2025.0.0.0 的 BOM **不托管** `org.apache.seata` 坐标；② Seata 2.x 已从 `io.seata` 迁移到 **`org.apache.seata`**，旧坐标是 1.x 的。
+**正解**：用 `org.apache.seata:seata-spring-boot-starter`，**版本必须显式声明**（本项目在 `yudao-dependencies` 里加了 `seata.version=2.6.0`，依据是基座自带的 `script/seata/dependencies.xml`）。
+**两个自研服务都要显式声明 starter**（与 L2-4/L2-15/L2-18 同源：optional 不传递）。
+**影响面**：W6-P1 及任何要接 Seata 的模块。
+
+### L2-21 Seata `@GlobalTransactional` 的三个隐形前提（漏一个就"看着没报错、其实没回滚"）
+
+**实证踩点**：
+1. **注解要加在「被 Spring 代理的 @Service 类」上** —— Seata 2.6 **不增强 `@Bean` 工厂方法**，加在 `@Bean` 返回的对象上无效；
+2. **XID 必须能跨服务传递** —— 服务间调用（Feign/HTTP）要带 `TX_XID` 请求头。**XID 传丢的表现极其隐蔽**：project 侧会起一个**独立**本地事务并**正常提交**，主事务回滚时它不会跟着回滚，而日志里只有一条 WARN；
+3. **参与方必须开启数据源代理**（`seata.enable-auto-data-source-proxy=true`，默认开），否则业务 SQL 不会被拦截、也不会写 undo_log。
+
+**验证纪律**：**不能只看「有没有抛异常」**，必须查两样东西——① 两个库的数据是否都回滚了；② `undo_log` 里是否有记录（提交后会被清理，回滚后反而能看到）。
 
 ---
 

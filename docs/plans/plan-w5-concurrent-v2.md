@@ -67,9 +67,10 @@
 | 工作量 | 1.5d |
 | 任务 | 网关/接口级限流 + 热点参数（materialId）；Redisson 布隆过滤器 `bf:material`（误判 1%，新增物料异步 rebuild）；物料/目录 Caffeine+Redis 两级缓存（TTL+随机、逻辑过期+锁重建、空值 60s） |
 | 交付物 | 限流规则 + 防穿透组件 + 缓存命中单测 |
-| 验收标准 | [ ] 限流触发返回友好响应；[ ] 不存在物料被 BF 拦截不打 DB；[ ] 两级缓存命中率单测可见（Caffeine stats） |
+| 验收标准 | [x] 限流触发返回友好响应（`HotspotRateLimiterTest` 10 例；超限返 1-102-100-xxx 友好错误码）；[x] 不存在物料被 BF 拦截不打 DB（`MaterialBloomFilterTest` 8 例 + `verify` 未调 Mapper）；[x] 两级缓存命中率单测可见（`TwoLevelCacheTest` 10 例，Caffeine `recordStats` hitCount 可读）；[x] 附加：防击穿并发（10 线程只回源 1 次）、空值缓存 60s 防穿透；集成测试 6 例 |
 | 上下文包（必读） | spec §6.1 步骤①②、§6.2 缓存表全文；基座 Sentinel 接入（只读） |
-| 状态 | ☐ |
+| 状态 | ✅（2026-11-30） |
+| **与 spec 的差异说明** | **spec §6.1 原文要求「网关 Sentinel 限流」，实际实现用基座既有能力替代**（lead 已裁决）：<br>① 基座**未内置 Sentinel**（全仓 pom 无 sentinel 坐标，W1 读码结论）；但**自带 `yudao-spring-boot-starter-protection`** 的 `@RateLimiter`（Redisson 令牌桶），已能实现接口级限流；<br>② 热点参数（materialId）限流在本模块自研（Redis + Lua 计数），返 1-102-100 段友好错误码；<br>③ 语义等价：都实现「接口级 + 热点参数」限流 + 友好响应；<br>④ **差异（如实）**：Sentinel 另有熔断、规则可视化配置与 Nacos 持久化、簇点链路监控，**当前没有**；<br>⑤ **生产口径**：应上 Sentinel（`sentinel-spring-webmvc-v6x-adapter` + Nacos datasource），当前方案是「在基座能力范围内的等价实现」，引入 Sentinel 的成本（控制台 + 规则持久化）与 W5 剩余工期不匹配。<br>**决策理由**：避免为「措辞一致」而引入重量级依赖（AGENTS §6.4 优先用现有能力）。
 
 ### Phase 6：V1/V2 开关联动 + 100 并发冒烟
 
