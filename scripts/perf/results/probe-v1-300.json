@@ -1,0 +1,25 @@
+{
+  "label" : "V1-300",
+  "declaredMode" : "V1",
+  "baseUrl" : "http://127.0.0.1:48080",
+  "concurrency" : 300,
+  "warmupSeconds" : 10,
+  "measureSeconds" : 60,
+  "prepared" : 31700,
+  "totalRequests" : 993,
+  "successRequests" : 991,
+  "qps" : 16.52,
+  "successRate" : 99.8,
+  "p50Ms" : 16690.0,
+  "p95Ms" : 28989.0,
+  "p99Ms" : 29447.0,
+  "maxMs" : 29800.0,
+  "meanMs" : 18626.95,
+  "measureWallSeconds" : 60.0,
+  "errorsByCode" : {
+    "-1" : 2
+  },
+  "sampleErrors" : {
+    "-1" : "HttpTimeoutException: request timed out"
+  }
+}

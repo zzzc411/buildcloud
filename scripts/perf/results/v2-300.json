@@ -1,0 +1,25 @@
+{
+  "label" : "V2-300",
+  "declaredMode" : "V2",
+  "baseUrl" : "http://127.0.0.1:48080",
+  "concurrency" : 300,
+  "warmupSeconds" : 10,
+  "measureSeconds" : 60,
+  "prepared" : 31700,
+  "totalRequests" : 2664,
+  "successRequests" : 2656,
+  "qps" : 44.26,
+  "successRate" : 99.7,
+  "p50Ms" : 6660.0,
+  "p95Ms" : 8016.0,
+  "p99Ms" : 8603.0,
+  "maxMs" : 9225.0,
+  "meanMs" : 6639.57,
+  "measureWallSeconds" : 60.01,
+  "errorsByCode" : {
+    "1102090000" : 8
+  },
+  "sampleErrors" : {
+    "1102090000" : "申领单 REQ-20261201-0D5915 提交失败（扣减消息发送异常），库存预扣已回滚，请稍后重试"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "label" : "V1-300",
+  "declaredMode" : "V1",
+  "baseUrl" : "http://127.0.0.1:48080",
+  "concurrency" : 300,
+  "warmupSeconds" : 10,
+  "measureSeconds" : 60,
+  "prepared" : 31700,
+  "totalRequests" : 2188,
+  "successRequests" : 2188,
+  "qps" : 36.46,
+  "successRate" : 100.0,
+  "p50Ms" : 8196.0,
+  "p95Ms" : 12166.0,
+  "p99Ms" : 13181.0,
+  "maxMs" : 13309.0,
+  "meanMs" : 8537.1,
+  "measureWallSeconds" : 60.01,
+  "errorsByCode" : { },
+  "sampleErrors" : { }
+}

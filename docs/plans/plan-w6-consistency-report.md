@@ -4,7 +4,7 @@
 | --- | --- |
 | 计划编号 | plan-w6-consistency-report |
 | 对应 spec 章节 | §6.3（分库分表）、§6.4（Seata AT）、§6.5/§5.4（异步报表）、§8（压测）、§9 W6 |
-| 状态 | 进行中（P1 ✅ / P2-P5 待做） |
+| 状态 | 进行中（P1 ✅ / P2 ✅ / P5 首轮已出报告，V2 存在阻塞级缺陷待修） |
 | 计划开始 | 2027-01-04（周一） |
 | 计划完成 | 2027-01-10（周末，打 tag `w6`） |
 | 前置依赖 | plan-w5-concurrent-v2（✅ V2 链路就绪）；plan-sp-demo-seeding（**百万流水部分必须在 Phase 5 压测前完成**） |
@@ -69,7 +69,7 @@ Seata AT 跨服务场景 + ShardingSphere 4库8表（单机多 schema）+ 异步
 | 交付物 | `docs/testing/perf-report-first-round.md`（初版报告，全场景）+ JMeter 脚本入库 |
 | 验收标准 | [ ] V2 QPS/P99 优于 V1 有数据支撑（spec §1.5 目标值以实测为准）；[ ] **0 超卖断言通过**；[ ] 环境记录完整（简历数字唯一出处） |
 | 上下文包（必读） | spec §8 全部、§2.3；sp-demo-seeding（数据就绪确认）；Phase 2 分片 + W5 全链路 |
-| 状态 | ☐ |
+| 状态 | ⚠️ 首轮已执行（2026-12-01）：数据已取得、报告已出；**但 V2 功能正确性未通过**（异步落库失效，见报告 §5.2），需修复后重跑。分片在压测中**关闭**（见报告 §6.1） |
 
 ## 3. 计划级验收标准（出口条件，来自 spec §9 W6）
 
@@ -99,3 +99,4 @@ Seata AT 跨服务场景 + ShardingSphere 4库8表（单机多 schema）+ 异步
 - 2026-11-24：计划创建（自 spec §9 W6 / §6.3-6.5 / §8 拆分；Phase 1/2/3 可并行）。
 - 2026-11-30（P3 异步导出/汇总看板，w6p3-report）：交付 buildcloud-module-report 全套（bc_report_job 状态机 CAS+断点 progress+重试闸门 / XXL-Job 分片广播 / Fesod 流式写 / FileApi 上传 / 站内信降级 / 三类汇总+看板）+ 15-report-job.sql + design-async-report.md；跨服务取数改为在 project-api、material-api 各新增只读 RPC（返回游标分页明细，报表侧聚合），不直连别人的库。report 单测 47 例全绿（Failures 0 / Errors 0 / Skipped 0），project 侧 185 例无回归；10 万行流式导出实测 3.0MB、堆增长为负。已知局限已写进设计文档：分片抢占是任务级（并行度受限）、基座 FileApi 只有 byte[] 入参（上传有一次全量堆峰值）、报表读 bc_stock_log 走主库单表未接 Phase 2 分片数据源。
 - 2026-11-30（P2 分库分表，w6p2-sharding）：bc_stock_log 落地 32 片（4 库 pm_log_0..3 × 8 表）——13-stock-log-sharding.sql（显式 32 条幂等 DDL，已建 32 表）+ 14-stock-log-migrate.sql（四步迁移/5 项校验/回滚预案/反向补齐）+ framework/sharding 6 类（路由公式纯函数、STANDARD 算法库表两实例、独立分片数据源、运维只读接口）+ design-sharding.md + ADR-007。**关键取舍**：不让 ShardingSphere 接管主数据源（否则掀掉 Seata AT/Druid/@DS/多租户），另建独立 DataSource 只服务本表；缺 project_id 一律**拒绝**（错误码 1-102-120-000）而非广播聚合，理由见设计文档第 4 节。依赖引入踩到 ANTLR 冲突（Seata 传递 antlr4 4.8 vs ShardingSphere 需版本 4），BOM 仲裁 antlr4-runtime=4.13.2 后通过，已记 lessons L3-22/L3-23。验证：material 全量 Tests run 345 / Failures 0 / Errors 0 / Skipped 28（28 个 skip 全是既有 Redis 探活类，注入 BC_TEST_REDIS_PASSWORD 后 28/28 真跑全绿），其中分片新增 20 例全绿（规则 12 / H2 真路由 6 / 真 MySQL 2，Skipped 0）；迁移脚本在真库 124 行存量上跑通（行数 124==124、SUM(quantity) 3426.5==3426.5、32 片归属错位 0）；1000 条造数分布 31~32 行/片（均值 31.25，偏差 −0.8%~+2.4%，< 10%）。code-reviewer 走完七维，Critical 0（修了 3 项：池连接校验、分片键 <=0 也拒、死代码/未用导入）；密钥扫描通过。已知局限：停写式迁移仅适合十万级以下（百万级需双写，已写进设计文档 5.2 边界）。
+- 2026-12-01（P5 首轮压测，w6p5-perf）：交付 `scripts/perf/`（seed-perf.ps1 幂等造数/重置 + PerfSubmitHarness.java 自研并发 harness + run-harness.ps1 + assert-perf.ps1 三断言校验 + results/*.json 原始数据）与 `docs/testing/perf-report-first-round.md` v1.0。**真实取得** V1/V2 × 100/300 并发（各 10s 预热 + 60s 计时，全部经网关 48080、带真实登录态与权限校验）：V1 38.03 / 36.46 QPS，P99 2972 / 13181 ms，成功率 100%；V2 44.87 / 44.26 QPS，P99 2476 / 8603 ms，成功率 99.96% / 99.70%。**V2 仅比 V1 快 ×1.18 / ×1.21，远未达到 spec §1.5 的 ×5（如实记录，不调参粉饰）**。三断言：**V1 两档全部 PASS**（账平、单据数==流水数、数量合计一致）；**V2 两档全部 FAIL 且是功能缺陷**——3390 张「已扣减(2)」单据里只有 **1 张**真写了扣减流水，`bc_material_stock.available_qty` 12 分钟停在 1000000（version=0），而 Redis 已扣到 996610：日志显示 536 条库存 UPDATE 全部 `Updates: 0`、`[deduct][V2 扣减完成]` 为 0 条、`deductCas` 却把单据推到 2 并生效，说明「DB 条件扣减 0 行」的异常没有回滚整笔扣减事务（待验证假设：MQ 消费线程无租户上下文，多租户插件自动追加的 `tenant_id = 1` 让 UPDATE 命中 0 行）。**另发现并复现**：material 默认 `sharding.enabled=true` 时，`stockLogShardingDataSource` 被 Spring 当作唯一 `DataSource`（基座 Dynamic Datasource 是 `@ConditionalOnMissingBean` 被跳过，且该模块无 `spring-boot-starter-jdbc`），导致**所有** MyBatis SQL 走 ShardingSphere、非 `bc_stock_log` 表一律 `TableNotFoundException`，`/create` 直接 500（PROCESSLIST 旁证 40 个 db=NULL 连接）；本次四组压测统一在 `--buildcloud.material.sharding.enabled=false` 下执行并在报告 §1 显式声明。瓶颈判断（有依据）：QPS 在 100→300 并发下几乎平坦（V1 −4.1% / V2 −1.4%）而 P50 随并发线性增长，说明瓶颈不是 Redis 单 key 热点、也不是 MQ 消费，而是「单请求固定成本（实测 1 连接 P50 88ms）× 可用并行度」，环境为 16G 开发机 / Docker VM 7.56GiB / material `-Xmx768m + SerialGC` / 客户端与服务端同机。Seata AT 开启但**其对性能的开销本轮未量化**（未取得）。code-reviewer 走完七维，Critical 0（Improvements 已修 4 项：seed 的 `$out` 变量与 `$Out` 参数撞名、assert 的输出路径解析、MYSQL_ROOT_PASSWORD 含 cmd 元字符的显式守卫、报告相对链接）；密钥扫描通过（2719 文件）。**下一步 P0**：修 V2 异步落库事务 + 消费线程租户上下文 + 补真 MQ + 真库集成测试；修分片数据源抢占；然后**用同一套脚本重跑本轮四组**替换报告数字。

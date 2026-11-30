@@ -1,0 +1,21 @@
+﻿{
+    "mode":  "V1",
+    "phase":  "final",
+    "utils":  "seed-perf.ps1 期初=1000000",
+    "available_db":  997318.0000,
+    "sum_deduct_log":  2682.0000,
+    "deduct_log_count":  2682,
+    "requisition_total":  10700,
+    "requisition_deducted":  2682,
+    "requisition_submitted":  0,
+    "requisition_item_qty":  2682.0000,
+    "success_count_input":  2282,
+    "redis_available":  null,
+    "redis_pending_count":  -1,
+    "assert1_no_oversell":  "FAIL",
+    "assert1_detail":  "期初(1000000) - 历史Σ扣减(2984.0000) - 本档Σ扣减(2682.0000) = 期望 available 994334.0000；实测 DB available 997318.0000；差值 2984.0000",
+    "assert2_redis_eq_db":  "N/A",
+    "assert2_detail":  "V1 不写 Redis，断言 2 不适用（标记为 N/A 而非 PASS 之外的绿）",
+    "assert3_no_dup_deduct":  "FAIL",
+    "assert3_detail":  "已扣减(2) 单据数 == biz_type=2 流水条数（全档）：2682 vs 2682；已扣减单据明细数量合计 == Σ扣减流水（全档）：2682.0000 vs 2682.0000；本档 HTTP 成功数 == 已扣减单据数（容差 ±0）：2282 (Δ=400) vs 2682"
+}

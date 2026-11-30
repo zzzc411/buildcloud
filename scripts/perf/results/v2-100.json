@@ -1,0 +1,25 @@
+{
+  "label" : "V2-100",
+  "declaredMode" : "V2",
+  "baseUrl" : "http://127.0.0.1:48080",
+  "concurrency" : 100,
+  "warmupSeconds" : 10,
+  "measureSeconds" : 60,
+  "prepared" : 10700,
+  "totalRequests" : 2693,
+  "successRequests" : 2692,
+  "qps" : 44.87,
+  "successRate" : 99.96,
+  "p50Ms" : 2269.0,
+  "p95Ms" : 2430.0,
+  "p99Ms" : 2476.0,
+  "maxMs" : 2647.0,
+  "meanMs" : 2253.64,
+  "measureWallSeconds" : 60.0,
+  "errorsByCode" : {
+    "1102090000" : 1
+  },
+  "sampleErrors" : {
+    "1102090000" : "申领单 REQ-20261201-FFCBED 提交失败（扣减消息发送异常），库存预扣已回滚，请稍后重试"
+  }
+}

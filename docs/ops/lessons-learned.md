@@ -776,3 +776,39 @@ Feign 只为**抽象方法**生成 HTTP 调用代理，default 方法调用落�
 - 每条必须包含：**现象**（可观测）/ **原因**（根因）/ **修复**（可执行）/ **影响面**（谁要遵守）；
 - 只有**实际踩到并验证修复**的才写进来，不写「可能存在的理论风险」；
 - 失效条目保留并标记 `【已失效：原因】`，不删除。
+
+### L3-24 「造数/断言脚本自己算出来的数字」也要过断言：`$out` 变量与 `$Out` 参数撞名会静默改掉输出路径（W6-P5 实证）
+
+**现象**：压测断言脚本 `assert-perf.ps1` 明明打印了 `[assert] 结果已写入 D:\project\buildcloud\scripts\perf\results\assert-v2-300.json`，但目标文件始终不出现，反而在仓库根目录多出一个**名叫 `996610` 的文件**（内容是断言 JSON）。
+
+**根因**：脚本里有一段 `$out = Invoke-Redis ...`，而参数是 `[string]$Out`。**PowerShell 变量名大小写不敏感**，`$out` 与 `$Out` 是同一个变量——于是取 Redis 值的动作把「输出路径」覆盖成了 Redis 里的库存数字，写文件时就写到了当前目录下一个叫 `996610` 的文件里。同一条纪律还适用于 `$out` / `$OUT` / `$Out` 这类通用名做局部变量。
+
+**修复**：局部变量一律避开参数名（本例改为 `$redisOut` / `$sqlOut` / `$dockerOut`）；并且「写文件」的实现要**先显式解析目录**：
+
+```powershell
+$outDir = if ($outDirRaw) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($outDirRaw) }
+          else { (Get-Location).Path }
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$outFull = Join-Path $outDir (Split-Path -Leaf $Out)
+```
+
+（`GetUnresolvedProviderPathFromPSPath` 对「父目录不存在」的相对路径会把整串当文件名，这是上面那串现象的另一半原因。）
+
+**影响面**：所有「参数名 + 局部变量」共存的 PowerShell 脚本（造数、断言、巡检）。**自检办法**：脚本跑完立刻 `Get-ChildItem . -Filter *.json` 看根目录有没有陌生数字文件名。
+
+### L1-8 PowerShell 5.1 的五个「参数/数组/编码」坑（W6-P5 一次性踩全，可当清单用）
+
+**背景**：W6-P5 写压测脚本时，`seed-perf.ps1` 与 `run-harness.ps1` 在首个"能跑"之前连续挂了 6 次，全部是 PowerShell 本身的语义问题，**没有一个是业务问题**。下面每一条都给「现象 → 根因 → 正解」，按踩到的顺序排列。
+
+| # | 现象（原样报错） | 根因 | 正解 |
+| --- | --- | --- | --- |
+| 1 | `Unexpected token '鏈帹鍒?'` / 中文字符串被拆成两半的语法错误 | 文件存成 **UTF-8 无 BOM**，Windows PowerShell 5.1 按 **ANSI** 解码，中文的多字节被拼出引号 | `.ps1` **必须 UTF-8 带 BOM**（`[IO.File]::WriteAllText($p, $s, (New-Object Text.UTF8Encoding($true)))`）。`read`/`write` 工具不会自动加 BOM，写完要补一次 |
+| 2 | `A positional parameter cannot be found that accepts argument '+'`，报错行指在 `param(` 块 | 把变量命名成 **`$Java` / `$Jar` / `$Host`**（内置或引擎变量），在 UTF8NoBOM 配置的 runspace 里参数绑定阶段就炸 | 变量加前缀（`$javaExe` / `$jarExe`），别用通用英文名 |
+| 3 | `docker.exe: No such container: Bccqwbvy2eh0lixjg745t3` | 用 `$bytes \| & docker exec -i ...` **往原生命令 stdin 写字节**，5.1 的管道把它拼进了命令行 | 别试图修管道：把内容写临时文件，用 `cmd /c "... < ""$tmp"" "` 重定向；密码走 `docker exec -e MYSQL_PWD=xxx`（不进命令行） |
+| 4 | `Table 'ruoyi-vue-pro.$shardFullName' doesn't exist`（**变量名原样出现在 SQL 里**） | 用 `@"..."@`（here-string）拼含反引号的 SQL——here-string 里 **反引号不是转义符**，`` `$var` `` 原样输出 | 含 SQL 标识符反引号的字符串用**普通双引号**：`"DELETE FROM ``$db``.``$tbl`` ..."`（`` `` `` 才是转义反引号） |
+| 5 | `[math]::Floor($id / 4) % 8` 拼进表名变成 `bc_stock_log_0.0` | PowerShell 的 `/` 对两个**整数**也做**浮点除法**，`Floor` 返回 double | 整数商用 `[long]([math]::Truncate([double]$id / 4.0))`；或全程用 `[math]::DivRem` 的 `Quotient`（注意参数类型要匹配） |
+| 6 | `ERR wrong number of arguments for 'get' command` | ① `Invoke-Redis @('DEL', 'a' + $x + 'b', 'c')`：**逗号优先级高于 `+`**，数组被拆成多个参数；② 参数里混进 `null` 会被传成空参数 | 调用点**先把字符串拼进变量**再传数组：`$k = 'pm:stock:' + $p + ':' + $m; Invoke-Redis @('GET', $k)`；被调函数里 `@($args | Where-Object { $_ -ne $null -and "$_" -ne '' })` 过滤空值 |
+
+**通用教训**：PowerShell 脚本的失败点几乎都在「字符串拼接 / 变量命名 / 外部程序传参 / 文件编码」这四件事上，**跟业务逻辑无关**。写这类脚本时不要一次写 200 行再跑——每加 20 行跑一次，报错才定位得快。另外：`set X=...&& mvn` 这类 `cmd` 拼串对含特殊字符的密码依然脆弱（L3-16 已述），密码用 `-e`/环境变量目录传，不要进命令行。
+
+**影响面**：所有 `scripts/*.ps1`（造数、压测、巡检、运维）。 
