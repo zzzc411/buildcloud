@@ -129,6 +129,14 @@ public class RequisitionServiceImplTest extends BaseDbUnitTest {
      */
     @MockBean
     private StockPredeductService stockPredeductService;
+
+    /**
+     * 热点参数限流（W6-P4 评审补齐，spec §6.1 步骤①②）：
+     * 真实现依赖 RedissonClient，H2 单测环境没有 → @MockBean 占位。
+     * 限流逻辑本身由 HotspotRateLimiterTest（10 例）覆盖，这里只需链路能装配。
+     */
+    @MockBean
+    private com.buildcloud.material.service.protection.HotspotRateLimiter hotspotRateLimiter;
     /**
      * V2 处理器还依赖消息发送器与本地事务服务（@Resource 注入，缺 bean 会让整个容器起不来）。
      * 本类测 V1/审批链路，不涉及 MQ，用 @MockBean 占位即可。

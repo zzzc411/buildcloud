@@ -111,6 +111,9 @@ import static org.mockito.Mockito.verify;
 @EnabledIf("redisAvailable")
 public class StockRollbackServiceIntegrationTest extends BaseDbUnitTest {
 
+    @org.springframework.boot.test.mock.mockito.MockBean
+    private com.buildcloud.material.service.protection.HotspotRateLimiter hotspotRateLimiter;
+
     /**
      * 每个测试类实例一组独立 id，保证与其他测试/其他 worker 的 Redis key 不重叠（不动别人的数据）
      */

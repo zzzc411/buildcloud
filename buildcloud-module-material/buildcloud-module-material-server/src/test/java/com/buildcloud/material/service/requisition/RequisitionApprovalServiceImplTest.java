@@ -115,6 +115,9 @@ import static org.mockito.Mockito.when;
 @Sql(scripts = "/sql/requisition-test-tables.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
 public class RequisitionApprovalServiceImplTest extends BaseDbUnitTest {
 
+    @org.springframework.boot.test.mock.mockito.MockBean
+    private com.buildcloud.material.service.protection.HotspotRateLimiter hotspotRateLimiter;
+
     @Resource
     private RequisitionApprovalServiceImpl approvalService;
 

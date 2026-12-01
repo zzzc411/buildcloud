@@ -115,6 +115,8 @@ public class RequisitionServiceImpl implements RequisitionService {
 
     @Resource
     private RequisitionSubmitHandlerFactory submitHandlerFactory;
+    @Resource
+    private com.buildcloud.material.service.protection.HotspotRateLimiter hotspotRateLimiter;
 
     // ========== 建单（草稿） ==========
 
@@ -173,6 +175,13 @@ public class RequisitionServiceImpl implements RequisitionService {
         List<RequisitionItemDO> items = requisitionItemMapper.selectListByRequisitionId(id);
         if (items == null || items.isEmpty()) {
             throw exception(REQUISITION_ITEM_EMPTY);
+        }
+
+        // 2.5 热点参数限流（spec §6.1 步骤①②：接口级限流在 Controller 层挡「用户维度刷接口」，
+        //     本层挡「单一物料被集中打」——两者正交，缺一不可。W6-P4 评审发现申领链路缺这一层，补齐）
+        //     放在状态 CAS 之前：限流被拒时不产生任何写操作（CAS 之后再限流会让单据卡在已提交态）
+        for (RequisitionItemDO item : items) {
+            hotspotRateLimiter.acquireOrThrow(item.getMaterialId());
         }
 
         // 3. 状态 草稿(0) → 已提交(1)，同时写 timeout_time（+30 分钟，W5 延迟消息用）

@@ -3,6 +3,9 @@ package com.buildcloud.material.controller.admin.requisition;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
+import cn.iocoder.yudao.framework.ratelimiter.core.annotation.RateLimiter;
+import cn.iocoder.yudao.framework.ratelimiter.core.keyresolver.RateLimiterKeyResolver;
+import cn.iocoder.yudao.framework.ratelimiter.core.keyresolver.impl.UserRateLimiterKeyResolver;
 import com.buildcloud.material.controller.admin.requisition.vo.RequisitionPageReqVO;
 import com.buildcloud.material.controller.admin.requisition.vo.RequisitionRespVO;
 import com.buildcloud.material.controller.admin.requisition.vo.RequisitionSaveReqVO;
@@ -24,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 
@@ -64,9 +68,27 @@ public class RequisitionController {
     @Resource
     private RequisitionService requisitionService;
 
+    /**
+     * 接口级限流（AGENTS R-10 / spec §6.1 步骤①，W6-P4 评审补齐）：
+     * create 与 submit 是申领链路里唯二的「写库存/写单据」入口，不设防时压测或恶意刷
+     * 会直接把负载打到 DB 行锁上。阈值（50 次/秒/用户）依据：正常前端交互单用户不可能
+     * 达到（点开表单 → 填写 → 提交 ≈ 秒级间隔），远低于该值视为异常刷接口。
+     * 超限由基座切面返回 {@code TOO_MANY_REQUESTS}（429），友好且无需各接口自行处理。
+     *
+     * <p>与 {@code HotspotRateLimiter}（Service 层、按 materialId 维度）的关系：
+     * 本注解挡「总量异常」（用户维度），热点限流挡「单一物料被集中打」（物料维度），
+     * 两层正交、缺一不可（spec §6.1 步骤①② 的接口级 + 热点参数两级）。</p>
+     */
+    public static final String RATE_LIMIT_NOTE =
+            "接口级限流：50 次/秒/用户（UserRateLimiterKeyResolver），超限返回 TOO_MANY_REQUESTS";
+
     @PostMapping("/create")
     @Operation(summary = "创建材料申领单（草稿，含明细）",
-            description = "新建单据固定为草稿态，不扣减库存；明细至少一行、同一物料不可重复")
+            description = "新建单据固定为草稿态，不扣减库存；明细至少一行、同一物料不可重复。"
+                    + "接口级限流 50 次/秒/用户（超限返回 429）")
+    @RateLimiter(time = 1, timeUnit = TimeUnit.SECONDS, count = 50,
+            keyResolver = UserRateLimiterKeyResolver.class,
+            message = "创建过于频繁，请稍后再试")
     @PreAuthorize("@ss.hasPermission('material:requisition:create')")
     public CommonResult<Long> createRequisition(@Valid @RequestBody RequisitionSaveReqVO createReqVO) {
         return success(requisitionService.createRequisition(createReqVO));
@@ -75,7 +97,11 @@ public class RequisitionController {
     @PostMapping("/submit")
     @Operation(summary = "提交材料申领单（V1 行锁同步扣减）",
             description = "同一事务内 SELECT ... FOR UPDATE 锁库存行 → 校验可用量 → 扣减 → 写流水（biz_type=2, quantity 负）；"
-                    + "库存不足整单回滚。链路模式由 buildcloud.material.requisition-mode 决定（V1 默认，V2 W5 交付）")
+                    + "库存不足整单回滚。链路模式由 buildcloud.material.requisition-mode 决定（V1 默认，V2 W5 交付）。"
+                    + "接口级限流 50 次/秒/用户（超限返回 429）")
+    @RateLimiter(time = 1, timeUnit = TimeUnit.SECONDS, count = 50,
+            keyResolver = UserRateLimiterKeyResolver.class,
+            message = "提交过于频繁，请稍后再试")
     @Parameter(name = "id", description = "申领单编号", required = true, example = "1")
     @PreAuthorize("@ss.hasPermission('material:requisition:submit')")
     public CommonResult<RequisitionRespVO> submitRequisition(@RequestParam("id") Long id) {
