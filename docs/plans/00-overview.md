@@ -68,7 +68,7 @@ spec v1.2（范围与排期唯一依据）
 | [plan-w4-material-v1.md](plan-w4-material-v1.md) | W4（12-21 ~ 12-27） | W3 | 6 | ✅ 已完成（P1-P6 全绿，tag `w4`） | 2026-11-28 |
 | [plan-w5-concurrent-v2.md](plan-w5-concurrent-v2.md) | W5（12-28 ~ 01-03） | W4 | 6（P5∥） | ✅ 已完成（P1-P6 全绿） | 2026-11-30 |
 | [plan-w6-consistency-report.md](plan-w6-consistency-report.md) | W6（01-04 ~ 01-10） | W5；sp-seeding | 5（P1-P3∥） | ✅ 已完成（P1-P5 全绿 + L3-25 闭环） | 2026-12-01 |
-| [plan-w7-ai-rag.md](plan-w7-ai-rag.md) | W7（01-11 ~ 01-17） | W2 骨架；sp-key；可提前并行 | 5（P4∥） | 未开始 | — |
+| [plan-w7-ai-rag.md](plan-w7-ai-rag.md) | W7（01-11 ~ 01-17） | W2 骨架；sp-key；可提前并行 | 5（P4∥） | ✅ 已完成 | 2026-12-01 |
 | [plan-w8-final-deploy.md](plan-w8-final-deploy.md) | W8（01-18 ~ 01-24） | W6；W7；sp-interview 初稿 | 5（P1/P2/P4∥） | 未开始 | — |
 | W9（缓冲） | 01-25 ~ | 视偏差 | — | 不预排 | — |
 
@@ -101,5 +101,5 @@ spec v1.2（范围与排期唯一依据）
 | W4 | material-v1 | ✅ 已完成 | 6/6 | P1 表/ER → P2 基础数据 → P3 库存流水 → **P4 申领 V1 行锁对照组** → **P5 会签审批+出库/退料** → P6 索引归一+演示脚本；158 tests；ADR-004 落地；tag `w4` |
 | W5 | concurrent-v2 | ✅ 已完成 | 6/6 | P1 Lua→P2 事务消息→P3 延迟关单→P4 对账→P5 防护组件→P6 冒烟；325 tests；三断言全过（V2 吞吐移交 W6 正式压测） |
 | W6 | consistency-report | ✅ 已完成 | 5/5 | Seata AT + 分片32片 + 异步报表 + 设计文档4份 + 压测(2个P0修复+MQ事务消息闭环)；592 tests |
-| W7 | ai-rag | ⬜ 未开始 | 0/5 | 可提前并行 |
+| W7 | ai-rag | ✅ 已完成 | 5/5 | pgvector + Tika + 千问embedding + qwen-flash；混合检索(RRF加权)+拒答+引用溯源；**20题评测100%**；75 tests |
 | W8 | final-deploy | ⬜ 未开始 | 0/5 | P1/P2/P4∥ |
