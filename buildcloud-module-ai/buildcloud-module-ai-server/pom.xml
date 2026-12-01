@@ -126,6 +126,41 @@
             <version>3.3.1</version>
         </dependency>
 
+        <!--
+          Lucene：BM25 关键词检索 + 中文分词（W8，plan-sp-rag-optimization E4+）
+
+          为什么需要它：W8 实测发现混合检索不如纯向量，但根因很可能是
+          **pg_trgm 太弱**（字符三元组，不理解词边界、无 IDF、无长度归一化）。
+          要严谨验证"关键词通道到底有没有用"，必须换上真正的 BM25。
+
+          为什么只引三个模块（不用 lucene-querparser / highlighter 等）：
+            · lucene-core          —— 索引与 BM25Similarity
+            · lucene-analysis-common —— 通用分析器框架
+            · lucene-analysis-smartcn —— 中文智能分词（词边界识别）
+          其余模块本项目用不到，避免增大 jar。
+
+          为什么不用 Elasticsearch：
+            知识库仅几百~几千 chunk，内存索引够了；引 ES 要多一个重量级服务，
+            与"本地可演示"的定位冲突（同 W5-P5 不用 Sentinel 的取舍逻辑）。
+
+          版本：9.12.0（Lucene 9.x 是稳定线；10.x 需要 JDK 21，本项目是 JDK 17）
+        -->
+        <dependency>
+            <groupId>org.apache.lucene</groupId>
+            <artifactId>lucene-core</artifactId>
+            <version>9.12.0</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.lucene</groupId>
+            <artifactId>lucene-analysis-common</artifactId>
+            <version>9.12.0</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.lucene</groupId>
+            <artifactId>lucene-analysis-smartcn</artifactId>
+            <version>9.12.0</version>
+        </dependency>
+
         <!-- ==================== W7 结束 ==================== -->
 
         <!-- Registry 注册中心相关 -->
