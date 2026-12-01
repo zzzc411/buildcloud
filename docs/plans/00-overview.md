@@ -80,7 +80,8 @@ spec v1.2（范围与排期唯一依据）
 | --- | --- | --- | --- | --- |
 | [plan-sp-key-management.md](plan-sp-key-management.md) | W2 周内（规范先行） | W2-P1 | 进行中（P1 模板化 ✅ / P2 扫描 ✅；注入文档待补） | 此后长期执行；W7 依赖其 Key 方案 |
 | [plan-sp-demo-seeding.md](plan-sp-demo-seeding.md) | W3 后启动 | W3/W4/W5 | 未开始 | **W6-P5 压测前必须完成**（硬时间点） |
-| [plan-sp-interview-qa.md](plan-sp-interview-qa.md) | W5 起长线积累 | 各专项产出 | 进行中（P1 ✅ v0.1 框架） | W8 定稿；数字只引自压测报告 |
+| [plan-sp-interview-qa.md](plan-sp-interview-qa.md) | W5 起长线积累 | 各专项产出 | 进行中（P1 ✅ v0.1 框架） | W8 定稿；
+| [plan-sp-rag-optimization.md](plan-sp-rag-optimization.md) | W8 期起（碎片时间） | plan-w7（✅） | 未开始 | **7 组分层实验**（索引/查询/召回/重排/组合）；Phase 1 零成本可先做；结论全部量化 |数字只引自压测报告 |
 
 ## 6. 使用方式（主控视角）
 
