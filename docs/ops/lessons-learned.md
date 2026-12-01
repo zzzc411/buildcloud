@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 用途 | 沉淀 W0-W8 开发过程中**真实踩到的坑**与验证过的做法，供后续 Phase、子智能体派发上下文包、面试复盘复用 |
-| 版本 | v2.3（覆盖 W0-W6，2026-12-01；67 条） |
+| 版本 | v2.4（覆盖 W0-W7P1，2026-12-01；70 条） |
 | 迭代方式 | **追加式**：每个 Phase 收尾时追加条目，不删旧条目（已失效的标记「已失效」并注明原因） |
 | 定位 | 不是教程，是「本项目在这台机器、这套基座上，什么会真的坏」的证据清单 |
 
@@ -863,6 +863,59 @@ submit → status=1（已提交，等消费）
 ```
 
 **教训**：`sendMessageInTransaction` 返回 COMMIT **不等于**消息已投递——它只表示客户端本地事务提交成功；Broker 侧转正失败会被完全吞掉。排查 MQ 事务消息必须**同时看三处**：客户端日志、Broker 的 `transaction.log`、`consumerProgress` 的 Diff。
+
+---
+### L2-29 往容器里注册第二个 `DataSource` bean 会**静默掀掉**基座主数据源（W6-P2 / W7-P1 两次实证，踩了三回）
+
+**现象**：容器里只剩 `[aiVectorDataSource]`/`[stockLogShardingDataSource]`，基座 `DynamicDataSourceAutoConfiguration` 的 `@ConditionalOnMissingBean(DataSource.class)` 判定「已存在」→ 跳过装配 → **所有业务 SQL 打错库**，表象是「表不存在」，日志里没有任何报错。
+
+**三次尝试全部失败的记录（重要，下次别再试）**：
+
+| 尝试 | 结果 |
+| --- | --- |
+| `@Bean` 返回 `DataSource` | ❌ 条件触发 |
+| `@Bean` 返回 `HikariDataSource`（更具体的类型） | ❌ 仍然触发——`@ConditionalOnMissingBean` 匹配的是**运行时 bean 类型**，子类也算 |
+| 加 `@Lazy` | ❌ 无效——条件评估在 bean **定义注册**阶段，与实例化时机无关 |
+| 加 `@Primary` | ❌ 无效——`@Primary` 只解决注入歧义，不解决**存在性判断** |
+| **改用工厂（不进容器）+ `JdbcTemplate` 手动 new** | ✅ **唯一可行** |
+
+**正解**：数据源用 `@Component` 工厂类懒建（`volatile` + 双检锁），`JdbcTemplate` 也由工厂提供，**完全不注册 `DataSource` 类型的 bean**。W6-P2 的 `StockLogShardingDataSourceFactory` 与 W7-P1 的 `AiVectorDataSourceFactory` 都是这个模式。
+
+**必须配套的守卫**：写一个 `SmartInitializingSingleton`，在 `afterSingletonsInstantiated()` 里断言 `dataSource` bean 存在且类型含 `DynamicRoutingDataSource`。**W7-P1 开发时这个守卫当场拦住了初版的错误**，否则会拖到第一个业务请求才暴露。
+
+### L1-9 PG 容器的 `pg_hba.conf` 对容器内 127.0.0.1 是 `trust`，所以「密码验证」会给出假阳性（W7-P1 实证）
+
+**现象**：`docker exec -e PGPASSWORD=$pwd bc-postgres psql -h 127.0.0.1 -U buildcloud` 成功，于是以为密码正确；但 JDBC 从**宿主机**（172.x）连进来走 `scram-sha-256`，报 `password authentication failed`。
+
+**根因**：官方 postgres 镜像的 `pg_hba.conf` 默认：
+```
+local   all  all  127.0.0.1/32  trust      ← 容器内走这个
+host    all  all  all           scram-sha-256  ← 外部 IP 走这个
+```
+容器内 `docker exec` 连 127.0.0.1 命中 `trust` 规则，**根本不校验密码**——所以「能连上」不能证明密码对。
+
+**验证密码是否真对的正法**：
+```powershell
+# 必须用一个错误密码去试：如果错密码也能连上，说明走的是 trust，验证无效
+docker exec -e PGPASSWORD=wrongpassword bc-postgres psql -h 127.0.0.1 -U buildcloud -d buildcloud_ai -c "SELECT 1"
+```
+**修复**：用容器内 trust 连接重置密码到 `.env` 里的值
+```bash
+docker exec bc-postgres psql -U buildcloud -d buildcloud_ai -c "ALTER USER buildcloud WITH PASSWORD '<.env 里的值>';"
+```
+
+**影响面**：任何「容器内验证通过、但应用连不上」的数据库认证问题，都要先排除这个假阳性。
+
+### L3-26 `BaseDbUnitTest` 的内嵌 Application 属性源很窄，yaml 占位符可能解析不到系统环境变量（W7-P1 实证）
+
+**现象**：`application-unit-test.yaml` 里写 `password: ${POSTGRES_PASSWORD:}`，用 `cmd /c "set POSTGRES_PASSWORD=xxx&& mvn test"` 注入；`mvn -X` 的调试日志明确显示 `env.POSTGRES_PASSWORD: xxx`（环境变量**在**），但 `Environment.getProperty()` 拿到的是空 → 连接失败。
+
+**为什么**：`BaseDbUnitTest` 用的是极简内嵌 `Application` 类（只装配 MyBatis + 数据源），属性源上下文与完整 `@SpringBootTest` 不同，占位符对系统环境变量的解析行为不可靠。
+
+**两个连带教训**：
+1. **不要用裸 `@SpringBootTest` 跑单测**——它会加载完整 `XxxServerApplication`，走 Nacos 拉配置，把 `application-unit-test.yaml` 的本地配置覆盖掉，还慢。
+2. **需要读环境变量的组件，在代码里加一层 `System.getenv()` 兜底**（本项目的 `AiVectorDataSourceFactory` 就是这么做的），不要完全依赖 `@Value`/`Environment` 占位符解析。
+3. 每个用 `BaseDbUnitTest` 的模块**必须自带 `src/test/resources/sql/clean.sql`**（内容可以是注释 + `SELECT 1`），否则每个用例结束时抛 `ScriptStatementFailedException`——`@Sql` 是硬依赖文件存在。
 
 ---
 ## 四、待验证 / 已知未闭环

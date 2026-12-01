@@ -61,6 +61,52 @@
             <artifactId>yudao-spring-boot-starter-rpc</artifactId>
         </dependency>
 
+        <!-- ==================== W7：AI / RAG ==================== -->
+
+        <!--
+          PostgreSQL 驱动（向量库 bc_ai_chunk）
+          为什么需要显式声明：基座所有模块都连 MySQL，PG 驱动不在任何默认依赖树里。
+          版本由 spring-boot-dependencies 托管（spring-boot 自带 postgresql 版本），此处不写死。
+          取舍：不引入专门的 Spring AI vector-store-pgvector starter — 见 ADR-008：
+            ① 基座托管的 spring-ai 是 cn.iocoder 二次封装的 preview 版本，行为未验证；
+            ② 本项目对向量库的用法极窄（插入 chunk + topK 查询），用 JdbcTemplate 写两条 SQL
+               比引入一层不熟悉的抽象更可控、更好排查，也更容易在面试里讲清楚原理。
+        -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!--
+          OpenAI 兼容 HTTP 客户端（DeepSeek chat + 百炼 embedding 都是 OpenAI 协议）
+          为什么用 OkHttp 而不是 RestTemplate：
+            ① SSE 流式输出需要「边读边写」的能力，RestTemplate 对 streaming 支持很弱；
+            ② 基座本身已带 OkHttp（yudao-spring-boot-starter-web 传递），不算新增依赖；
+            ③ 超时/重试/连接池配置直观。
+          版本由 spring-boot-dependencies 托管。
+        -->
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp</artifactId>
+        </dependency>
+
+        <!--
+          Tika：文档解析（PDF / Word / TXT）
+          基座已托管 tika-core 3.3.1（只做文件类型识别），但**解析正文**需要 tika-parsers。
+          为什么不在基座上直接加 tika-parsers：
+            tika-parsers 会带入几十个传递依赖（POI、PDFBox、各种格式解析器），
+            只有 AI 模块需要它 → 放在本模块，不影响其它服务的启动速度与 jar 体积。
+          tika-parsers-standard-package = 标准格式合集（含 PDF/Word/Excel/TXT）
+        -->
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-parsers-standard-package</artifactId>
+            <version>3.3.1</version>
+        </dependency>
+
+        <!-- ==================== W7 结束 ==================== -->
+
         <!-- Registry 注册中心相关 -->
         <dependency>
             <groupId>com.alibaba.cloud</groupId>

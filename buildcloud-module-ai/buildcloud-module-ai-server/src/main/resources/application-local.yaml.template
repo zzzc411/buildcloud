@@ -1,141 +1,201 @@
 # =============================================================================
-# 筑云 BuildCloud — AI 知识库服务本地配置模板（buildcloud-ai-server）
-# 用法：复制为同目录 application-local.yaml 后使用（该真实文件已被 .gitignore 忽略，绝不入库）；
-#       或运行 scripts/start-base.ps1 —— 它从 docker/.env 读取中间件参数、注入环境变量，
-#       并在缺失时自动复制本模板。
-# 占位语法：${环境变量名:默认值}，由 Spring 启动时解析；密钥类占位符无默认值，
-#       必须通过环境变量注入（AGENTS.md R-1：真实值绝不入库）。
+# 筑云 BuildCloud — AI 模块本地配置模板（W7）
+#
+# 使用方法：复制为 application-local.yaml（已 gitignore），把 ${...} 占位换成真实值。
+# 或在环境变量里注入：MYSQL_PASSWORD / REDIS_PASSWORD / POSTGRES_PASSWORD / DASHSCOPE_API_KEY
+#
+# 密钥纪律（AGENTS R-1）：
+#   · 本文件**只允许出现 ${ENV:default} 占位**，任何真实 Key 都不许写进来；
+#   · 真实值走环境变量或未跟踪的 application-local.yaml；
+#   · 仓库里出现明文 Key = 红线返工。
 # =============================================================================
 
---- #################### 注册中心 + 配置中心相关配置 ####################
-
 spring:
-  cloud:
-    nacos:
-      server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848} # Nacos 服务器地址，环境变量 NACOS_SERVER_ADDR
-      username: ${NACOS_USERNAME:} # Nacos 账号，环境变量 NACOS_USERNAME（Nacos 未开鉴权时留空）
-      password: ${NACOS_PASSWORD:} # Nacos 密码，环境变量 NACOS_PASSWORD（Nacos 未开鉴权时留空）
-      discovery: # 【配置中心】配置项
-        namespace: ${NACOS_NAMESPACE:public} # 命名空间，环境变量 NACOS_NAMESPACE（默认 public，见 ADR-002）
-        group: DEFAULT_GROUP # 使用的 Nacos 配置分组，默认为 DEFAULT_GROUP
-        metadata:
-          version: 1.0.0 # 服务实例的版本号，可用于灰度发布
-      config: # 【注册中心】配置项
-        namespace: ${NACOS_NAMESPACE:public} # 命名空间，环境变量 NACOS_NAMESPACE（默认 public，见 ADR-002）
-        group: DEFAULT_GROUP # 使用的 Nacos 配置分组，默认为 DEFAULT_GROUP
-
---- #################### 数据库相关配置 ####################
-
-spring:
-  # 数据源配置项
-  autoconfigure:
-    exclude:
+  # ---------------------------------------------------------------------------
+  # 数据源：MySQL 主库（走基座 Dynamic Datasource）
+  #
+  # 注意：PG 向量库**不在这里配**。它由 buildcloud.ai.vector-datasource 独立承载
+  # （见 AiVectorDataSourceConfiguration 类注释：向量库是「并存的第二个库」，
+  #  不是 Dynamic Datasource 的「同一个逻辑库的不同物理源」，混在一起会被接管成
+  #  可切换库，导致一次请求内 MySQL 与 PG 的 SQL 串到对方库上）。
+  # ---------------------------------------------------------------------------
   datasource:
-    druid: # Druid 【监控】相关的全局配置
-      web-stat-filter:
-        enabled: true
-      stat-view-servlet:
-        enabled: true
-        allow: # 设置白名单，不填则允许所有访问
-        url-pattern: /druid/*
-        login-username: # 控制台管理用户名和密码
-        login-password:
-      filter:
-        stat:
-          enabled: true
-          log-slow-sql: true # 慢 SQL 记录
-          slow-sql-millis: 100
-          merge-sql: true
-        wall:
-          config:
-            multi-statement-allow: true
-    dynamic: # 多数据源配置
-      druid: # Druid 【连接池】相关的全局配置
-        initial-size: 1 # 初始连接数
-        min-idle: 1 # 最小连接池数量
-        max-active: 20 # 最大连接池数量
-        max-wait: 60000 # 配置获取连接等待超时的时间，单位：毫秒（1 分钟）
-        time-between-eviction-runs-millis: 60000 # 配置间隔多久才进行一次检测，检测需要关闭的空闲连接，单位：毫秒（1 分钟）
-        min-evictable-idle-time-millis: 600000 # 配置一个连接在池中最小生存的时间，单位：毫秒（10 分钟）
-        max-evictable-idle-time-millis: 1800000 # 配置一个连接在池中最大生存的时间，单位：毫秒（30 分钟）
-        validation-query: SELECT 1 FROM DUAL # 配置检测连接是否有效
+    dynamic:
+      druid:
+        initial-size: 1
+        min-idle: 1
+        max-active: 20
+        max-wait: 60000
+        validation-query: SELECT 1 FROM DUAL
         test-while-idle: true
         test-on-borrow: false
         test-on-return: false
-        pool-prepared-statements: true # 是否开启 PreparedStatement 缓存
-        max-pool-prepared-statement-per-connection-size: 20 # 每个连接缓存的 PreparedStatement 数量
       primary: master
+      # AI 模块不参与 Seata 全局事务（RAG 问答是只读 + LLM 调用，没有跨服务写）
+      seata: false
+      strict: false
       datasource:
         master:
-          url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:13306}/${MYSQL_DATABASE:ruoyi-vue-pro}?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true # MySQL 8.X 连接；HOST/PORT/DB 由环境变量注入
-          username: ${MYSQL_USER:yudao} # 数据库账号，环境变量 MYSQL_USER
-          password: ${MYSQL_PASSWORD} # 数据库密码，环境变量 MYSQL_PASSWORD（无默认值，必须注入）
-        slave: # 模拟从库，可根据自己需要修改
-          lazy: true # 开启懒加载，保证启动速度
-          url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:13306}/${MYSQL_DATABASE:ruoyi-vue-pro}?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&nullCatalogMeansCurrent=true
+          url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:13306}/${MYSQL_DATABASE:ruoyi-vue-pro}?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true
           username: ${MYSQL_USER:yudao}
           password: ${MYSQL_PASSWORD}
+          driver-class-name: com.mysql.cj.jdbc.Driver
 
-  # Redis 配置。Redisson 默认的配置足够使用，一般不需要进行调优
+  # Redis：会话记忆（最近 N 轮）、Token 限流、检索结果缓存
   data:
     redis:
-      host: ${REDIS_HOST:127.0.0.1} # 地址，环境变量 REDIS_HOST
-      port: ${REDIS_PORT:16379} # 端口，环境变量 REDIS_PORT
-      database: 0 # 数据库索引
-      password: ${REDIS_PASSWORD:} # 密码，环境变量 REDIS_PASSWORD（本地 Redis 无密码时留空）
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:16379}
+      password: ${REDIS_PASSWORD}
+      database: 0
 
---- #################### MQ 消息队列相关配置 ####################
+# -----------------------------------------------------------------------------
+# AI 域配置（可被 Nacos 动态覆盖：见 buildcloud.ai.*）
+#
+# D19 要求 provider/model/base-url/key/超时/重试 全部动态可配。
+# 一期实现：Spring Cloud Nacos Config 的 @RefreshScope 承载（改 Nacos 即生效，不断服）。
+# Key 永远不放进 Nacos（R-1），只从环境变量读。
+# -----------------------------------------------------------------------------
+buildcloud:
+  ai:
+    # ========== PG 向量库数据源（独立于基座 Dynamic Datasource）==========
+    # 为什么用独立前缀：见上面 datasource 段的说明。绑定类：
+    #   AiVectorDataSourceConfiguration#aiVectorDataSourceProperties
+    vector-datasource:
+      url: jdbc:postgresql://${PG_HOST:127.0.0.1}:${PG_PORT:5432}/${PG_DATABASE:buildcloud_ai}
+      username: ${POSTGRES_USER:buildcloud}
+      password: ${POSTGRES_PASSWORD}
+      driver-class-name: org.postgresql.Driver
 
---- #################### 定时任务相关配置 ####################
+    # ========== 对话模型（LLM）==========
+    chat:
+      # 主供应商：DeepSeek（OpenAI 兼容协议）
+      provider: deepseek
+      # 模型名。deepseek-chat = V3（性价比高，适合本项目演示与评测）；
+      # 若要做推理质量对比，可切 deepseek-reasoner（R1，贵且慢，评测时再开）
+      model: ${AI_CHAT_MODEL:deepseek-chat}
+      # OpenAI 兼容端点（DeepSeek 官方）
+      base-url: ${AI_CHAT_BASE_URL:https://api.deepseek.com/v1}
+      # Key 只从环境变量读，没有默认值——缺失时启动即失败，比运行期 401 好排查
+      api-key: ${DEEPSEEK_API_KEY:}
+      temperature: 0.3
+      max-tokens: 2048
+      timeout-seconds: 120
+      # 重试次数（网络抖动/限流时）
+      max-retries: 2
 
-xxl:
-  job:
-    enabled: false # 是否开启调度中心，默认为 true 开启
-    admin:
-      addresses: http://127.0.0.1:9090/xxl-job-admin # 调度中心部署跟地址
+      # ========== 备供应商（故障切换）==========
+      # 主供应商连续失败 N 次后切到备；恢复后切回（健康检查周期可配）
+      fallback:
+        enabled: ${AI_FALLBACK_ENABLED:false}
+        provider: qwen
+        model: ${AI_FALLBACK_MODEL:qwen-plus}
+        base-url: ${AI_FALLBACK_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+        api-key: ${DASHSCOPE_API_KEY:}
+        # 触发切换的连续失败次数
+        failure-threshold: 3
+        # 切回主供应商前的健康检查间隔（秒）
+        recovery-check-seconds: 60
 
---- #################### 服务保障相关配置 ####################
+    # ========== 向量模型（Embedding）==========
+    embedding:
+      # qwen3.7-text-embedding-flash：阿里云百炼，OpenAI 兼容接口
+      # 选型依据（见 docs/testing/ai-selection-experiments.md）：
+      #   · 单价 0.000125 元/千 token（v4 的 1/4），有 100 万免费额度；
+      #   · 支持 1024/768/512/256 维，默认 1024；
+      #   · 201 种语种，中文制度文档表现好。
+      provider: qwen
+      model: ${AI_EMBEDDING_MODEL:qwen3.7-text-embedding-flash}
+      base-url: ${AI_EMBEDDING_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      api-key: ${DASHSCOPE_API_KEY:}
+      # 维度必须与 PG 表结构 vector(1024) 一致；改维度 = 重建全表向量（见 ADR-008）
+      dimension: ${AI_EMBEDDING_DIM:1024}
+      # 百炼 embedding 接口单次最多 20 行，批大小不能超过它
+      batch-size: 10
+      timeout-seconds: 30
+      max-retries: 3
 
-# Lock4j 配置项
-lock4j:
-  acquire-timeout: 3000 # 获取分布式锁超时时间，默认为 3000 毫秒
-  expire: 30000 # 分布式锁的超时时间，默认为 30000 毫秒
+    # ========== 分块 ==========
+    chunk:
+      # 分块大小（字符数近似 token：中文 1 字 ≈ 1~1.5 token，取 512 字作为基线）
+      size: ${AI_CHUNK_SIZE:512}
+      # 重叠字符数（防止一句话被切断导致语义丢失）
+      overlap: ${AI_CHUNK_OVERLAP:64}
+      # 最小块长度：太短的尾块（如几十字的页眉）不进向量库，减少噪声
+      min-length: 30
 
---- #################### 监控相关配置 ####################
+    # ========== 检索 ==========
+    retrieval:
+      # 向量检索候选数（送入融合前的池子大小）
+      vector-top-k: ${AI_VECTOR_TOP_K:20}
+      # 关键词（pg_trgm）检索候选数
+      keyword-top-k: ${AI_KEYWORD_TOP_K:20}
+      # 融合后最终送入 LLM 的 chunk 数
+      final-top-k: ${AI_FINAL_TOP_K:5}
+      # 混合检索权重：vector 权重 + keyword 权重 = 1
+      # 调参实验入口：纯向量=1.0/0.0，混合基线=0.7/0.3
+      vector-weight: ${AI_VECTOR_WEIGHT:0.7}
+      keyword-weight: ${AI_KEYWORD_WEIGHT:0.3}
+      # 拒答阈值：融合后的最高相关度低于此值 → 明确拒答，不硬编答案
+      # 相似度口径：余弦相似度归一到 0~1
+      reject-threshold: ${AI_REJECT_THRESHOLD:0.35}
+      # 是否启用相邻块扩展（命中块前后各带一块，补全上下文）
+      neighbor-expand: ${AI_NEIGHBOR_EXPAND:true}
 
-# Actuator 监控端点的配置项
-management:
-  endpoints:
-    web:
-      base-path: /actuator # Actuator 提供的 API 接口的根目录。默认为 /actuator
-      exposure:
-        include: '*' # 需要开放的端点。默认值只打开 health 和 info 两个端点。通过设置 * ，可以开放所有端点。
+    # ========== 会话记忆 ==========
+    memory:
+      # 保留最近 N 轮对话（一问一答算一轮）
+      max-turns: ${AI_MEMORY_MAX_TURNS:5}
+      # Redis 会话 TTL（小时）
+      ttl-hours: 24
+      # 历史对话占上下文的最大 token 预算（超出则从最早的轮次开始丢）
+      max-history-tokens: 1500
 
-# Spring Boot Admin 配置项
-spring:
-  boot:
-    admin:
-      # Spring Boot Admin Client 客户端的相关配置
-      client:
-        instance:
-          service-host-type: IP # 注册实例时，优先使用 IP [IP, HOST_NAME, CANONICAL_HOST_NAME]
-        username: ${SPRING_BOOT_ADMIN_USERNAME:admin}
-        password: ${SPRING_BOOT_ADMIN_PASSWORD:admin}
+    # ========== 成本与限流 ==========
+    cost:
+      # 预算熔断（元）：累计消耗逼近该值时告警，超过则拒绝调用
+      budget-cny: ${AI_BUDGET_CNY:50}
+      # 预算达到多少比例时告警（0.8 = 80%）
+      alert-ratio: 0.8
+      # 单价（元/千 token），用于本地估算成本
+      chat-price-per-1k: 0.001
+      embedding-price-per-1k: 0.000125
+    rate-limit:
+      # 每用户每分钟最多请求数
+      requests-per-minute: ${AI_RATE_LIMIT_RPM:20}
+      # 每用户每分钟 token 上限
+      tokens-per-minute: ${AI_RATE_LIMIT_TPM:40000}
 
-# 日志文件配置
+    # ========== SSE ==========
+    sse:
+      # 流式响应超时（秒）：LLM 生成长回答可能超过 60s
+      timeout-seconds: 180
+      # 心跳间隔（秒）：防止网关/浏览器把空闲连接判定为超时
+      heartbeat-seconds: 15
+
+# -----------------------------------------------------------------------------
+# Nacos（动态配置：改了立即生效，不断服）
+# -----------------------------------------------------------------------------
+spring.cloud:
+  nacos:
+    discovery:
+      server-addr: ${NACOS_HOST:127.0.0.1}:${NACOS_PORT:8848}
+      namespace: ${NACOS_NAMESPACE:public}
+    config:
+      server-addr: ${NACOS_HOST:127.0.0.1}:${NACOS_PORT:8848}
+      namespace: ${NACOS_NAMESPACE:public}
+      file-extension: yaml
+      # AI 域的动态配置 dataId（放模型/参数，**不放 Key**）
+      extension-configs:
+        - data-id: buildcloud-ai.yaml
+          group: DEFAULT_GROUP
+          refresh: true
+
+# -----------------------------------------------------------------------------
+# 日志
+# -----------------------------------------------------------------------------
 logging:
   level:
-    # 配置自己写的 MyBatis Mapper 打印日志
-    com.buildcloud.ai.dal.mysql: debug
-    org.springframework.context.support.PostProcessorRegistrationDelegate: ERROR # TODO 芋艿：先禁用，Spring Boot 3.X 存在部分错误的 WARN 提示
-
---- #################### 芋道相关配置 ####################
-
-# 芋道配置项，设置当前项目所有自定义的配置
-yudao:
-  env: # 多环境的配置项
-    tag: ${HOSTNAME}
-  security:
-    mock-enable: true
-  access-log: # 访问日志的配置项
-    enable: false
+    com.buildcloud.ai: DEBUG
+    # 降低噪声：向量检索的 SQL 很长，INFO 会把日志刷爆
+    org.springframework.jdbc.core: INFO
