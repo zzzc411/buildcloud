@@ -67,7 +67,7 @@ spec v1.2（范围与排期唯一依据）
 | [plan-w3-project-contract.md](plan-w3-project-contract.md) | W3（12-14 ~ 12-20） | W2 | 5（P2∥P3） | ✅ 已完成（P1-P5 全绿，tag `w3`） | 2026-11-27 |
 | [plan-w4-material-v1.md](plan-w4-material-v1.md) | W4（12-21 ~ 12-27） | W3 | 6 | ✅ 已完成（P1-P6 全绿，tag `w4`） | 2026-11-28 |
 | [plan-w5-concurrent-v2.md](plan-w5-concurrent-v2.md) | W5（12-28 ~ 01-03） | W4 | 6（P5∥） | ✅ 已完成（P1-P6 全绿） | 2026-11-30 |
-| [plan-w6-consistency-report.md](plan-w6-consistency-report.md) | W6（01-04 ~ 01-10） | W5；sp-seeding | 5（P1-P3∥） | 🔄 进行中（P1 ✅ Seata AT） | — |
+| [plan-w6-consistency-report.md](plan-w6-consistency-report.md) | W6（01-04 ~ 01-10） | W5；sp-seeding | 5（P1-P3∥） | 🔄 进行中（P1-P4 ✅；P5 ⚠️ 首轮完成+修复+重跑，**跨库事务遗留**） | — |
 | [plan-w7-ai-rag.md](plan-w7-ai-rag.md) | W7（01-11 ~ 01-17） | W2 骨架；sp-key；可提前并行 | 5（P4∥） | 未开始 | — |
 | [plan-w8-final-deploy.md](plan-w8-final-deploy.md) | W8（01-18 ~ 01-24） | W6；W7；sp-interview 初稿 | 5（P1/P2/P4∥） | 未开始 | — |
 | W9（缓冲） | 01-25 ~ | 视偏差 | — | 不预排 | — |
