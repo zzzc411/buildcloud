@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 用途 | 沉淀 W0-W8 开发过程中**真实踩到的坑**与验证过的做法，供后续 Phase、子智能体派发上下文包、面试复盘复用 |
-| 版本 | v2.2（覆盖 W0-W6P3，2026-11-30；62 条；新增 L3-22 依赖仲裁 / L3-23 H2 分片验证） |
+| 版本 | v2.3（覆盖 W0-W6，2026-12-01；67 条） |
 | 迭代方式 | **追加式**：每个 Phase 收尾时追加条目，不删旧条目（已失效的标记「已失效」并注明原因） |
 | 定位 | 不是教程，是「本项目在这台机器、这套基座上，什么会真的坏」的证据清单 |
 
@@ -817,6 +817,22 @@ V2 的提交接口是「客户端超时 + 重试」形态，同一条消息重�
 
 ---
 
+### L3-25 RocketMQ 5.3.1 Docker 环境下事务消息 half 消息不 commit（W5-P2/W6-P5 实证）
+
+**现象**：sendMessageInTransaction 返回 SEND_OK + COMMIT_MESSAGE，消费者注册正常，但业务 topic 里的消息**从未被投递**。RMQ_SYS_TRANS_HALF_TOPIC 有消息但 RMQ_SYS_TRANS_OP_HALF_TOPIC 不存在（Broker 的事务状态回查服务没有处理任何 half 消息）。
+
+**对照**：同环境的**延时消息**（setDelayTimeLevel(1)）**正常投递**（探针测试绿），说明 Broker 本身的存储与投递机制没有问题。
+
+**排查方向**（均未闭环，记入 lessons §四 #8）：
+1. Broker 5.3.1 的事务消息回查服务（TransactionalMessageService）是否在 Docker 下正常启动
+2. RMQ_SYS_TRANS_HALF_TOPIC 的消费线程是否被 disableConsumeBySysFlag 等配置屏蔽
+3. RocketMQ 5.x 与 Spring RocketMQ starter 2.3.6 的事务消息兼容性
+
+**当前处置**：W5-P2/P3/P6 的代码正确性由 **H2 单测 + Mock 覆盖**；端到端事务消息验证标记为「环境不具备，待修复」。**如实告知：V2 的 MQ 异步落库在当前环境未验证**。
+
+**影响面**：W5 全链路（V2 申领）依赖此能力。生产环境需要验证此能力。
+
+---
 ## 四、待验证 / 已知未闭环
 
 | # | 事项 | 状态 | 计划 |
