@@ -30,6 +30,7 @@ public class AiProperties {
     private RateLimit rateLimit = new RateLimit();
     private Sse sse = new Sse();
     private VectorDatasource vectorDatasource = new VectorDatasource();
+    private Rerank rerank = new Rerank();
 
     /** 对话模型配置 */
     @Data
@@ -119,6 +120,25 @@ public class AiProperties {
     public static class Sse {
         private Integer timeoutSeconds = 180;
         private Integer heartbeatSeconds = 15;
+    }
+
+    /**
+     * 重排序配置（W8，plan-sp-rag-optimization E6）
+     *
+     * <p>为什么默认 enabled=false：rerank 会多一次网络往返（延迟 +200~500ms），
+     * 是否值得必须用数据说话。默认关闭保证主链路不受影响，实验时显式开启。</p>
+     */
+    @Data
+    public static class Rerank {
+        private Boolean enabled = false;
+        private String provider = "qwen";
+        /** qwen3-rerank（单次 500 文档，单条 4000 token） */
+        private String model = "qwen3-rerank";
+        private String baseUrl = "https://dashscope.aliyuncs.com/compatible-api/v1";
+        private String apiKey = "";
+        private Integer timeoutSeconds = 30;
+        /** 任务指令（RAG 问答场景用「检索能回答问题的段落」） */
+        private String instruct = "Given a web search query, retrieve relevant passages that answer the query.";
     }
 
     /** PG 向量库数据源（由 AiVectorDataSourceFactory 读取） */
