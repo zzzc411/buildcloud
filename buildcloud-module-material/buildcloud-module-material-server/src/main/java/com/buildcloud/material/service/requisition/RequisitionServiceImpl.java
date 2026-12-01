@@ -10,6 +10,7 @@ import com.buildcloud.material.dal.dataobject.requisition.RequisitionItemDO;
 import com.buildcloud.material.dal.mysql.requisition.RequisitionItemMapper;
 import com.buildcloud.material.dal.mysql.requisition.RequisitionMapper;
 import com.buildcloud.material.enums.requisition.RequisitionApprovalStatusEnum;
+import com.buildcloud.material.enums.requisition.RequisitionModeEnum;
 import com.buildcloud.material.enums.requisition.RequisitionStatusEnum;
 import com.buildcloud.material.service.requisition.strategy.RequisitionSubmitHandler;
 import com.buildcloud.material.service.requisition.strategy.RequisitionSubmitHandlerFactory;
@@ -201,16 +202,29 @@ public class RequisitionServiceImpl implements RequisitionService {
         requisition.setStatus(toStatus);
         requisition.setTimeoutTime(timeoutTime);
 
-        // 4. 委托给模式对应的策略：V1 = 行锁同步扣减 + 写流水（V2 = W5 的 Lua 预扣，当前抛未实现）
+        // 4. 委托给模式对应的策略：V1 = 行锁同步扣减 + 写流水；V2 = Redis Lua 预扣 + 事务消息异步落库
         //    getHandler() 每次调用都读配置，因此切换模式不需要重启（见工厂类注释）
         RequisitionSubmitHandler handler = submitHandlerFactory.getHandler();
         handler.submit(requisition, items);
 
-        // 5. V1 专用：扣减成功后把单据推进到 已扣减(2)。
-        //    为什么这一步放在 Service 而不是 handler 里：状态推进属于「单据生命周期」，
-        //    与「库存怎么扣」是两件事。V2 时这一步由 MQ 消费者执行（handler 内部），
-        //    届时这里改成「若 handler 已代为推进则跳过」即可，改动面只有这几行。
-        if (RequisitionStatusEnum.SUBMITTED.getStatus().equals(requisition.getStatus())) {
+        // 5. 状态推进到「已扣减(2)」——**只有扣减已经落库的模式才在这里推进**
+        //
+        //    【W6-P5 修复：V2 不在此处推进】原因链（perf-report-first-round.md §10.3，3447:0 事故根因）：
+        //    V2 的扣减发生在 MQ 消费者（RequisitionDeductTransactionService#deduct），而消费者
+        //    靠 `deductCas`（WHERE status=1 → 2）做整单幂等闸门。如果这里提前把状态推到 2，
+        //    消费者的 deductCas 永远命中 0 行 → 抛错回滚 → **库存与流水的扣减全部被撤销**，
+        //    但 Redis 的预扣已经发生 → Redis 与 DB 从此分叉且无法自愈（perf-report §10.3 实测：
+        //    3447 张「状态 2、流水 0」的单据）。
+        //
+        //    判断依据：handler.submit() 之后，requisition 的内存态 status——
+        //    · V1：submit 内部同步扣减完成，但**不推状态**（状态由本方法统一推进），仍是 SUBMITTED(1)；
+        //    · V2：只发消息，status 也仍是 SUBMITTED(1)。
+        //    因此**不能**用内存态区分，必须**按模式判断**。
+        //
+        //    V1：扣减已同步落库（同一事务），这里推进状态到 2 安全且必要；
+        //    V2：扣减由消费者完成后推进（消费者侧有独立的 deductCas 1→2）。
+        if (RequisitionStatusEnum.SUBMITTED.getStatus().equals(requisition.getStatus())
+                && submitHandlerFactory.getActiveMode() == RequisitionModeEnum.V1) {
             int deductRows = requisitionMapper.updateStatusCas(id,
                     RequisitionStatusEnum.SUBMITTED.getStatus(),
                     RequisitionStatusEnum.DEDUCTED.getStatus(),
@@ -227,6 +241,8 @@ public class RequisitionServiceImpl implements RequisitionService {
             }
             requisition.setStatus(RequisitionStatusEnum.DEDUCTED.getStatus());
         }
+        // V2 模式：状态保持「已提交(1)」，由 RequisitionDeductTransactionService#deduct
+        // 消费消息后通过 deductCas(1→2) 推进——这才是「扣减已落库」的权威时点。
 
         log.info("[submitRequisition][提交完成 id={} reqNo={} status={} mode={}]",
                 id, requisition.getReqNo(), requisition.getStatus(),

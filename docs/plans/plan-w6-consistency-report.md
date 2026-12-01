@@ -79,7 +79,32 @@ Seata AT 跨服务场景 + ShardingSphere 4库8表（单机多 schema）+ 异步
 - [x] 专项设计文档 4 份 + 压测初版报告交付；
 - [ ] tag `w6` + 状态同步 + 进度日志收尾（**待 V2 落库完整性闭环后**）。
 
-**⚠️ 阻塞项（P0）**：V2 高并发落库不完整（`bc_requisition` 主库与 `bc_stock_log` 分片库**跨库事务**，`deductCas` 提交后流水未写，3447 vs 0）——见 perf-report-first-round.md §10.3，需架构决策（方案 a/b/c）。**此项闭环前，W6 不可打 tag `w6`。**
+**⚠️ W6 当前遗留（2026-12-01，w6fix-critical + lead 端到端验证后更新）**
+
+**① 根因已修正**（perf-report §10.3 的「跨库事务」归因是**错的**）：
+真正根因是 `RequisitionServiceImpl#submitRequisition` **第 5 步「V2 不推状态」修复之前**，
+V2 提交就把状态推到「已扣减(2)」，而 MQ 消费者的幂等闸门 `deductCas(1→2)` 命中 0 行 →
+抛错 → **扣减+流水全回滚** → Redis 与 DB 分叉。**已修复**（`RequisitionModeEnum.V1` 条件判断，
+commit 待提交），修复后实测：Redis 预扣 ✅、状态正确保持 1 ✅。
+
+**② 新阻塞：RocketMQ 事务消息 half 消息不提交**（环境问题，非代码）：
+修复后 V2 提交 → 事务消息发送成功（SEND_OK + COMMIT_MESSAGE）→ 但消费者**收不到消息**
+（topic offset 不增长、`RMQ_SYS_TRANS_HALF_TOPIC` 堆积）。同环境**延时消息正常**（探针测试绿）。
+`mqadmin updateBrokerConfig` 返回 success 但 `getBrokerConfig` 读不到新值。
+**排查方向**（lessons §四 #8）：① Broker `transactionMsgEnable` 参数；② 5.x 定时消息 vs 4.x
+半消息的兼容性；③ broker.conf 挂载覆盖问题。
+
+**③ V2 端到端当前状态（修复后实测）**：
+- Redis 预扣 ✅（999990 = 1000000 - 10）
+- 状态正确保持「已提交(1)」✅（不再被错误推进到 2）
+- MQ 消费者收不到消息 ❌（②的环境问题）→ 流水/库存扣减未发生
+- **Redis==DB 一致性暂时以「Redis 为准、DB 等消费收敛」的口径验证**
+
+**④ 下一步**：
+- P0：排查 RocketMQ 事务消息环境问题（②）；解决后重跑 V2 全链路验证；
+- 然后：重跑 perf-report 四组数据替换 §3/§4；打 tag `w6` 收官。
+
+**此项闭环前，W6 不可打 tag `w6`。**
 
 ## 4. 涉及范围（改动声明）
 
