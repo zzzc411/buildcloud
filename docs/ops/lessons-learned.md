@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 用途 | 沉淀 W0-W8 开发过程中**真实踩到的坑**与验证过的做法，供后续 Phase、子智能体派发上下文包、面试复盘复用 |
-| 版本 | v2.7（覆盖 W0-W7P5，2026-12-01；79 条） |
+| 版本 | v2.8（覆盖 W0-W7，2026-12-01；81 条） |
 | 迭代方式 | **追加式**：每个 Phase 收尾时追加条目，不删旧条目（已失效的标记「已失效」并注明原因） |
 | 定位 | 不是教程，是「本项目在这台机器、这套基座上，什么会真的坏」的证据清单 |
 
@@ -1062,6 +1062,36 @@ saysOutOfScope     = 含"不在" && 含"范围"
 **结论**：它证明「管道正确、模型可用、拒答有效」，**不能证明「真实企业知识库上的效果」**。
 对外表述时（README/简历）必须说清测试条件，不能说「RAG 答对率 100%」——那是误导。
 （这也是 R-6 的精神：数字要带环境与条件才有意义。）
+
+---
+### L3-28 `BaseMockitoUnitTest` 是**严格桩**模式，多余的 `when()` 会报 `UnnecessaryStubbingException`（W7-P4 实证）
+
+**现象**：给 `ObjectProvider.getIfAvailable()` 打了桩，测试类里 7 个用例有 1 个（`testNoServiceAvailable`）自己造了个空 provider 不用这个桩 → 整个类报错，**不是那个用例失败，是所有用例一起红**。
+
+**修复**：对「部分用例不用」的桩用 `lenient()`：
+```java
+lenient().when(provider.getIfAvailable()).thenReturn(mockService);
+```
+**更好的做法**：**不加没用到的桩**。本类一开始还桩了 `mockService.modelName()`，其实故障切换状态机根本不调它 → 删掉即可。
+
+**教训**：严格桩是好事（逼你别写没用的测试代码），但它的报错信息指向 `setUp` 行号、而不是真正没用到它的那个用例，容易误判成"mock 用错了"。
+
+### L2-35 `ValueOperations` 接口方法太多，手写替身必然漏方法；用 Mockito `doAnswer` 更省事（W7-P4 实证）
+
+**现象**：为了测 `TokenUsageService`（依赖 `StringRedisTemplate.opsForValue()`），手写一个内存实现 → 编译报"必须覆盖或被声明为抽象"十几处。
+
+**根因**：`ValueOperations<K,V>` 有几十个方法（`set/get/increment/multiGet/setIfAbsent/...`），
+手写实现既冗长又容易漏。而且大部分方法与当前测试无关。
+
+**正解**：用 Mockito 只实现**用到的两个方法**，并保持 Redis 的真实语义：
+```java
+when(valueOps.increment(anyString(), anyLong()))
+    .thenAnswer(inv -> store.computeIfAbsent(key, k -> new AtomicLong(0))
+                              .addAndGet(delta));   // 模拟 INCR 的累加语义
+when(valueOps.get(anyString()))
+    .thenAnswer(inv -> { AtomicLong v = store.get(key); return v == null ? null : String.valueOf(v.get()); });
+```
+**通用原则**：给「方法巨多的框架接口」造替身，用 mock 框架的 `Answer` 而非手写实现类。
 
 ---
 ## 四、待验证 / 已知未闭环
