@@ -8,7 +8,8 @@
 | 决策记录 | ADR-006（引入 Seata 客户端的理由与影响面） |
 | 落地代码 | `buildcloud-material-server`：`service/seata/SeataOutboundService(Impl)`；`buildcloud-project-server`：`controller/rpc/cost/ProjectCostRpcController` + `service/cost/ProjectCostServiceImpl` |
 | 建表脚本 | `sql/buildcloud/11-undo-log.sql`（框架表）、`sql/buildcloud/12-project-cost.sql`（业务表） |
-| 状态 | W6-P1 落地；本文件在 Phase 4（专项设计文档定稿）复核 |
+| 状态 | W6-P1 落地；W6-P4（Phase 4 定稿）复核补「替代方案与取舍」章节与数字出处标注（见 §10） |
+| 数字口径 | 本文的性能/规模数字**不是**压测数据。§7 的实测数字全部是功能验证记录（单测 `Tests run` 四数字、真 TC 端到端断言值），出处为**本节 §7 自身**；**Seata 带来的性能开销本轮未量化**。压测口径的数字只能出自 `docs/testing/`（AGENTS R-6），本文不引用、也不主张任何吞吐结论。 |
 
 > 阅读顺序建议：§2 场景（为什么需要它）→ §3 AT 原理（它怎么做到）→ §4 取舍（为什么是它）→ §5 全局锁（它的代价）→ §6 线上问题（它怎么坏）。
 
@@ -173,7 +174,28 @@ spec §6.4 要求"保留本地消息表 + 对账 Job 作为最终一致性兜底
 2. 第二层：TC 的二阶段重试队列（框架内建，见 §6.4）；
 3. 第三层（**待补，W7 范围**）：给对账 Job 加一个 `D4：项目成本 vs Σ(bc_stock_log 出库金额)` 的比对维度。这一层需要"流水带金额"或"成本表有来源流水号"，涉及 `bc_stock_log` 加列（AGENTS R-4：改表需确认），故不在本 Phase 擅自实施，已登记为已知未闭环项。
 
+### 4.5 替代方案与取舍（决策点 × 备选 × 为什么不选）
+
+> 本章按 plan-w6 Phase 4 的验收要求补齐（原文只有 §4.1~§4.4 的叙事，缺一张"决策点 → 选了什么 → 替代方案 → 为什么不选"的速查表，面试追问与技术选型复盘时最需要它）。所有条目都可回溯到 ADR-006 与 §4.1~§4.4。
+
+| 决策点 | 选了什么 | 替代方案 | 为什么不选 |
+| --- | --- | --- | --- |
+| 事务模式 | **Seata AT** | TCC | 两条链路、两个参与方，写 try/confirm/cancel 的成本远高于 AT 的收益；cancel 要幂等+防悬挂+防空回滚，是最难测的部分（§4.3） |
+| 事务模式 | **Seata AT** | XA | XA 二阶段完成前一直持本地事务（锁行、不放连接），吞吐与连接占用都差一个量级，而本项目这条链路虽然低频但也跑在生产库上 |
+| 事务模式 | **Seata AT** | SAGA | 需要为每个正向动作写补偿；AT 的 undo_log 是框架自动生成的前后镜像，零补偿代码正是选它的原因（ADR-006「不引入 TCC/SAGA/XA」） |
+| 客户端坐标 | **`org.apache.seata:seata-spring-boot-starter` 2.6.0** | `spring-cloud-starter-alibaba-seata` / 旧 `io.seata` 坐标 | SCA BOM 不托管该 groupId；2.x 已迁到 `org.apache.seata`；两套坐标并存会让同名的 `io.seata.*` 类出现两份（ADR-006 §1） |
+| 数据源代理 | **Dynamic Datasource 代理 + `enable-auto-data-source-proxy: false`** | 让 Seata 自己代理 | 两层代理 = 同一个 DataSource 被包两次，undo_log 写两份、回滚时找不到分支（ADR-006 §3） |
+| TC 发现 | **`registry.type: file` + grouplist 直连** | 把 TC 注册进 Nacos | 本地单 TC，直连少一层故障点；生产应改 Nacos（§6.1、ADR-006 §4） |
+| TC 存储 | **`STORE_MODE=file`（仅开发）** | db / redis 存储 | file 重启丢会话，只适合本地；生产必须 db/redis + 集群（§6.1） |
+| 哪些链路走 AT | **低频强一致链路（出库扣减 + 成本归集、退料冲回）** | 所有写链路统一用 AT | 高频申领链路走 AT 等于把 V1 的行锁缺点换个位置保留（全局锁串行化），见 §4.2 |
+| 哪些链路走 MQ | **高频、可异步（申领提交）** | 统一用 Seata | 同上；且 tc 单点故障面不该覆盖高频链路 |
+| 跨服务调用方式 | **Feign + `TX_XID` 透传** | 把两个写点合成一个本地事务（同库） | 违反服务边界（成本是 project 域数据），且分库后立即失效（ADR-006 备选表最后一行） |
+| 兜底层级 | **AT → TC 重试队列 → 对账 Job（D4 待补）** | 只靠对账 Job | 对账只能发现"库存 vs 流水"的不一致，发现不了"库存 vs 成本"（两张表、两个服务），见 §2.1/§4.4 |
+| 幂等责任 | **放在拥有状态的一方（material 的状态机 CAS）**；`accumulateCost` 不做 bizNo 判重 | 每个参与方各自判重 | `bizNo` 判错会漏记账，而 Seata 保证同一分支不重复执行（§6.3） |
+| 参与方失败语义 | **异常或 `code != 0`（`ProjectCostRpcController` 无 try-catch，刻意）** | 参与方吞异常返回 success | 吞掉之后发起方会提交，成本永久少算且日志无异常——是最危险的一类退化（§8 检查表） |
+
 ---
+
 
 ## 5. 全局锁与隔离级别
 
@@ -213,6 +235,8 @@ spec §6.4 要求"保留本地消息表 + 对账 Job 作为最终一致性兜底
 4. **范围查询写**（`UPDATE ... WHERE project_id = ?` 命中多行）：全局锁按主键逐行申请，行数×锁数会放大开销。本项目出库与成本累加都是**按主键/唯一键定位单行**。
 
 **压力测试口径（待 W6 Phase 5 实测）**：若要把出库链路加速到高并发，方案是"出库改为异步（MQ）+ 成本归集异步"，即把这条链路从 AT 降级为事务消息——取舍与 §4.2 一致。
+
+> **现状更新（W6-P5 首轮压测事实）**：首轮压测在 `seata.enabled=true` 下执行（`docs/testing/perf-report-first-round.md` §1），报告 §7 明确记录**「Seata AT 对性能的开销本轮未量化」**，并把它列为 P2 待办（同一档跑两次、只差 `seata.enabled`）。因此**本节的全局锁理论不是实测结论**，任何"AT 比事务消息慢多少"的说法都属于未验证假设，面试时应如实说"未测"。同理，首轮压测的 V2 数据本身受落库缺陷影响（同报告 §5.1），**不构成对链路选型的性能证据**。
 
 ---
 
@@ -277,7 +301,10 @@ TC 二阶段回滚失败
 
 ### 6.5 一个本项目的真实坑（来自 lessons）
 
-`bc_stock_log` 是 W6 Phase 2 的分库分表主表（按 `project_id` 4 库 8 表）。**一旦它分片，AT 对它的写入会在多个物理库里产生 undo_log**——每个分片库都要有 undo_log 表，且 Seata 的全局锁粒度仍是"逻辑表 + 主键"，跨片事务的锁与回滚成本都会上升。因此本 Phase 的 `SeataOutboundServiceImpl` **刻意只对"未分片"的两个写点建全局事务**（`bc_material_stock` + `bc_project_cost`），流水行 `bc_stock_log` 的写入虽在同一本地事务里（因此会被一并回滚），但分片化之后需要重新评估这条链路的形状——已登记为 Phase 2 的前置检查项。
+`bc_stock_log` 是 W6 Phase 2 的分库分表主表（按 `project_id` 4 库 8 表）。**一旦它分片，AT 对它的写入会在多个物理库里产生 undo_log**——每个分片库都要有 undo_log 表，且 Seata 的全局锁粒度仍是"逻辑表 + 主键"，跨片事务的锁与回滚成本都会上升。因此本 Phase 的 `SeataOutboundServiceImpl` **刻意只对"未分片"的两个写点建全局事务**（`bc_material_stock` + `bc_project_cost`），流水行 `bc_stock_log` 的写入虽在同一本地事务里（因此会被一并回滚），但分片化之后需要重新评估这条链路的形状。
+
+> **W6-P4 复核（原登记为"Phase 2 的前置检查项"，现已闭环）**：Phase 2 的落地口径是**分片不接管主数据源**——业务写流水仍走基座主数据源的单表 `ruoyi-vue-pro.bc_stock_log`，分片数据源只服务于按 `project_id` 路由的读写与运维探测（`design-sharding.md` §6.3 / ADR-007）。W6-P5 期间又暴露并修掉了"分片数据源抢占主 `DataSource`"的 P0 缺陷（报告 §6.1 + plan-w6 进度日志），修复后 `sharding.enabled=true` 下本链路照常工作（8 并发验收通过）。**结论**：本条链路当前不需要跨片 undo_log；**若将来把流水写入切到分片数据源，则本条重新生效**——届时每个参与 AT 的物理库各需一张 `undo_log`（检查 SQL 见 §7.1），并需重跑本节的跨服务回滚验证。
+
 
 ---
 
@@ -454,7 +481,7 @@ Requested bean is currently in creation
 | --- | --- | --- | --- |
 | 1 | `bc_material` 无价格字段，成本金额的单价由调用方传入 | W7（合同结算） | 缺价按 0 计并 WARN；需要物料价格主数据或合同清单价 |
 | 2 | 对账 Job 不覆盖"成本 vs 库存"（无 D4 维度） | W7 | 需要流水带金额或成本表带来源流水号，涉及加列（R-4） |
-| 3 | `bc_stock_log` 分片后本条链路形状需重评 | W6 Phase 2 | 每分片库需 undo_log；跨片全局锁成本上升（§6.5） |
+| 3 | `bc_stock_log` 分片后本条链路形状需重评 | W6-P2 ✅ **已复核**：跨服务全局回滚不受影响——`SeataOutboundServiceImpl` 刻意只对 `bc_material_stock` + `bc_project_cost` 建全局事务，流水仍写主库单表（`design-sharding.md` §6.3）；若将来流水改走分片数据源，**每个分片库各需一张 undo_log**，且跨库成本上升，届时按本节口径重评 |
 | 4 | TC 生产级高可用（db 存储 + 集群 + 监控） | W8（部署上线） | 当前本地 file 模式仅供开发 |
 | 5 | 出库链路的压测（全局锁瓶颈量化） | W6 Phase 5 | 若要高并发需降级为 MQ 异步（§5.3） |
 | 6 | 跨服务全局回滚的**自动化**集成测试（`@SpringBootTest`） | W7 或 W6 后续轮次 | 当前被基座 `mvcResourceUrlProvider` 循环依赖挡住，见 §7.3 末；现用"起真服务 + HTTP + 原生 mysql 旁观"的人工流程代替（可重复执行的命令已固化在本节） |

@@ -5,6 +5,10 @@
 > 代码位置：`buildcloud-module-report/`（只依赖其它服务的 **api 包**，不直连任何别人的库）
 > 本文所有性能/内存数字都来自可复现的**单测输出**（`ReportExcelStreamWriterMemoryTest`），
 > 不是估算；压测级数字（并发 10 大任务、百万行）按 R-6 口径留给 W6 Phase 5 写入 `docs/testing/`。
+>
+> **W6-P4 定稿复核（数字出处补标）**：本文不属于"性能报告"，因此**不能作为任何对外性能数字的出处**（R-6 只认 `docs/testing/`）。
+> 与数字有关的结论已就地标注出处：§3.2（10 万行流式写单测）、§9（验收对照），汇总见 §14「数字出处与口径」。
+> 压测级结论（百万行导出、并发 10 大任务、内存曲线）**截至本定稿仍未取得**，见 §14 的未取得清单。
 
 ---
 
@@ -171,7 +175,7 @@ while (batch != null) {
 excelWriter.finish();
 ```
 
-**实测（`ReportExcelStreamWriterMemoryTest`，10 万行 × 5 列）**：
+**实测（`ReportExcelStreamWriterMemoryTest`，10 万行 × 5 列；出处与口径见 §14）**：
 
 ```
 [memory-test] rows=100000 bytes=3115003 heapGrowth=-71MB budget=120MB
@@ -417,7 +421,11 @@ curl 'http://127.0.0.1:48086/admin-api/buildcloud-report/job/get?jobNo=<jobNo>' 
 
 ---
 
-## 8. 替代方案对照（面试口径）
+## 8. 替代方案与取舍（面试口径）
+
+> **W6-P4 定稿补齐**：原文只有"方案 → 结论 → 原因"三段式，缺"决策点 / 选了什么 / 替代方案 / 为什么不选"的四列对照，不符合 plan-w6 Phase 4 的验收口径。下面 §8.1 保留原表，§8.2 补齐按决策点组织的取舍表。
+
+### 8.1 执行方案总览（原表）
 
 | 方案 | 结论 | 原因 |
 | --- | --- | --- |
@@ -428,11 +436,30 @@ curl 'http://127.0.0.1:48086/admin-api/buildcloud-report/job/get?jobNo=<jobNo>' 
 | 数据库 `SELECT INTO OUTFILE` / 存储过程 | ✗ | 跨服务不可用（数据在别人的库），且格式不可控 |
 | Flink/Spark 离线导出 | ✗ | 千万行以下用不上，运维成本远超收益 |
 
+### 8.2 决策点 × 替代方案 × 为什么不选
+
+| 决策点 | 选了什么 | 替代方案 | 为什么不选 |
+| --- | --- | --- | --- |
+| 任务承载 | **DB 任务表 `bc_report_job` 为事实来源** | 内存队列 / Redis 队列存任务 | 重启即丢任务；且"导到第几片"这类状态必须落地才能断点续传（§4.3） |
+| 状态迁移 | **全部 CAS（`WHERE id=? AND status=<原状态>`）** | `updateById(DO)` 无条件更新 | 双执行器并发抢占时后写覆盖先写，两边都以为抢到了、各写一份文件且**不报错**（§4.1） |
+| 调度 | **XXL-Job 分片广播 + `@XxlJob`** | Spring `@Scheduled` 单机定时 | 多副本会重复触发；无分片号、无断点语义、无调度中心可视化 |
+| 分片键 | **`project_id`（`floorMod(projectId, shardTotal)`）** | 按行/按 id 区间切 | 行区间与"按项目导出"的业务形态不符；且带 `project_id` 下推将来能命中存储分片（§3.1） |
+| 分页 | **游标分页（keyset，`(update_time, id)` 二元组）** | `LIMIT offset, size` 深翻页 | OFFSET 是 O(offset)，第 200 页和第 1 页的成本差几个数量级（§3.3） |
+| Excel 写入 | **Fesod `inMemory(false)` + 复用同一 `WriteSheet` 逐批 write** | POI `XSSFWorkbook` 全内存；或"换库但一次 `write(全量)`" | 前者百万行必 OOM；后者把整个 list 挂在 `WriteSheet` 状态里直到 `finish()`，等于没流式（§3.2） |
+| 文件存储 | **基座 `FileApi`（infra-server）** | 报表模块自己 new `MinioClient` | 与存储实现（local/minio/s3/db）解耦；避免两处维护 MinIO 凭据（R-1 风险面翻倍）（§3.4） |
+| 上传入参 | **现有 `byte[]` 契约（一次性进堆，已知局限）** | 给 `FileApi` 加 `InputStream` 重载 | 改基座契约，按 R-2 需先记 ADR，本 Phase 不做（§3.4/§7.3） |
+| 通知 | **站内信，旁路、绝不外抛** | 通知失败让任务失败重试 | 文件已生成，重试会多生成一份文件——拿产出换通知是明确错误的取舍（§3.5） |
+| 跨服务取数 | **对方 api 包新增只读 RPC，返回游标分页明细，报表侧聚合** | 对方算好 SUM 返回 | 口径会散落在两个服务；看板加维度要双方改契约发版；报表域不知道对方怎么分片（§5） |
+| 重试计数 | **抢占时 +1（口径 = 已执行次数）** | 失败后 +1 | 执行器被 kill 时没机会写"失败"，只有抢占记账能覆盖最常见的重试场景（§4.2） |
+| 断点存储 | **`progress` JSON 字段** | 子表（`progress_0..3` 或分片子任务表） | 分片总数是运行期决定的（= 执行器实例数），建表时无法定型；子表还引入主任务与分片行的事务边界问题（§4.3） |
+| 建任务幂等 | **同人 + 同类型 + 同参数 SHA-256 + 60 秒内复用** | 不做去重 | 用户连点两次就会跑两个任务、生成两份文件（§4.4） |
+| 精度口径 | **全程 `BigDecimal`，最后一步统一 `setScale(2, HALF_UP)`** | 逐行先舍再累加 | 1000 行各 0.005 会得到 10.00 而非 5.00，差一倍（§5） |
+
 ## 9. 验收对照
 
 | 验收标准（plan-w6 Phase 3） | 落点 |
 | --- | --- |
-| 百万流水导出不 OOM | 结构性：Fesod `inMemory(false)` + 分批 5000 + 游标分页；单测实测 10 万行堆增长为负（`ReportExcelStreamWriterMemoryTest`）；百万级压测见 Phase 5 |
+| 百万流水导出不 OOM | 结构性：Fesod `inMemory(false)` + 分批 5000 + 游标分页；单测实测 10 万行堆增长为负（`ReportExcelStreamWriterMemoryTest`）；**百万级压测截至 W6-P4 定稿未取得**（见 §14.1） |
 | 失败重试幂等 | `ReportJobServiceImplTest`（可重试→WAITING / 不可重试→FAILED / 超阈值→FAILED）+ `ReportJobProgressTest`（断点单向幂等）+ `ReportExportExecutorIdempotencyTest`（重复执行不重复通知/上传） |
 | 三类汇总数字与明细一致 | `ReportSummaryServiceImplTest`（汇总 == 明细之和、精度先加后舍、符号口径、方向拆分） |
 
@@ -506,3 +533,25 @@ curl 'http://127.0.0.1:48086/admin-api/buildcloud-report/job/get?jobNo=<jobNo>' 
 5. 对象存储需在 infra 侧配置（`yudao.storage.*`），报表侧只依赖 `FileApi`；
 6. 站内信模板 `report_export_done` 需在 system 侧建好，模板参数：`jobNo` / `reportType` / `totalRows` / `fileUrl`。
 
+
+## 14. 数字出处与口径（W6-P4 定稿补齐）
+
+> **为什么要有这一节**：本文属于设计文档，**不是** `docs/testing/` 下的报告，因此按 AGENTS R-6 它**不能充当对外性能数字的出处**。凡本文出现的数字，一律在这里说明"它证明了什么、不能证明什么"。
+
+| 数字 | 出处 | 能证明什么 | 不能证明什么 |
+| --- | --- | --- | --- |
+| `rows=100000 bytes=3115003 heapGrowth=-71MB budget=120MB` | `ReportExcelStreamWriterMemoryTest` 单测输出（§3.2 原文） | **堆占用与行数无关**（10 万行写完后堆增长为负，说明准备对象被回收） | 不能证明"百万行导出不 OOM"——那是压测级结论，见下方未取得清单 |
+| 每批 5000 行 / 行窗口 100 | 代码默认值 `buildcloud.report.batch-size=5000`、Fesod `inMemory(false)` 语义（§12） | 流式写的机制 | 不是吞吐数字 |
+| `max-retry-count=3`「最多执行 3 次（含首次）」 | 代码默认值 + §4.2 口径定义 | 重试语义 | 不是失败率统计 |
+| `shard-project-limit=200`、`zombie-minutes=30`、`scheduler-batch-limit=20` | 代码默认值（§12） | 配置口径 | 未经调优验证 |
+
+### 14.1 压测级结论：截至本定稿**未取得**
+
+| 项 | 状态 | 归属 |
+| --- | --- | --- |
+| 百万行导出不 OOM（含内存监控留档） | **未取得**（只有 10 万行单测） | spec §8.2 / W8 终版压测 |
+| 并发 10 个大任务的任务完成率与内存平稳性 | **未取得** | spec §8.2 矩阵最后一行 |
+| 多分片并行导出（当前 `shardTotal=1` 默认单机） | **未实现**（架构局限，见 §7.1） | W7+ |
+| 报表数据源切到 Phase 2 分片数据源后的延迟 | **未取得**（当前走主库单表，见 §3.1） | 未立项 |
+
+> **对外的正确说法**：本设计能讲的是"**结构性保证**——流式写 + 分批 5000 + 游标分页三者共同使内存占用与导出行数解耦（10 万行单测有证据）"，不是"百万行导出实测通过"。

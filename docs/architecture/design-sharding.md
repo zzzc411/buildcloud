@@ -1,10 +1,10 @@
 # 分库分表设计：`bc_stock_log`（4 库 × 8 表 = 32 片）
 
-> 状态：v1.0（W6-P2 产出）
+> 状态：v1.1（W6-P2 产出 v1.0；W6-P4 定稿复核：§6.3 装配方式已按 W6-P5 缺陷修复更新、补 §6.5「替代方案与取舍」、补 §10 数字出处）
 > 依据：spec v1.2 §6.3 全文、D18（单机多 schema 模拟）、§7.1（核心表清单）
 > 关联：`sql/buildcloud/13-stock-log-sharding.sql`（建表）、`sql/buildcloud/14-stock-log-migrate.sql`（迁移与回滚）、`docs/decisions/007-shardingsphere-jdbc-stock-log.md`（ADR）
 > 代码：`com.buildcloud.material.framework.sharding.*`
-> 数字口径：本文所有容量/性能数字均为**本地实测**，原始输出见文末「附录 A」；对外引用须遵守 AGENTS R-6（只能引自 `docs/testing/` 报告）
+> 数字口径：本文所有容量/性能数字均为**本地实测**，原始输出见文末「附录 A」；对外引用须遵守 AGENTS R-6（只能引自 `docs/testing/` 报告）。本文**不是**性能报告，**不含吞吐/延迟数字**，出处汇总见 §10。
 
 ---
 
@@ -271,7 +271,9 @@ spec 给的是「双写 → 迁移 → 校验 → 切读 → 停旧写」。本�
 
 ### 5.5 降级开关（plan-w6 风险表的落地）
 
-`buildcloud.material.sharding.enabled=false` → `StockLogShardingDataSourceConfiguration` 整个不装配，业务代码回到 MyBatis-Plus 直连单表。**这意味着"分片功能"在架构上是一个可插拔的横切模块，不是把整个服务改造成分片服务**——这是第 6 节"为什么不接管主数据源"带来的直接收益。
+`buildcloud.material.sharding.enabled=false` → `StockLogShardingDataSourceConfiguration` 整个不装配（`@ConditionalOnProperty`），业务代码回到 MyBatis-Plus 直连单表。**这意味着"分片功能"在架构上是一个可插拔的横切模块，不是把整个服务改造成分片服务**——这是第 6 节"为什么不接管主数据源"带来的直接收益。
+
+> **W6-P5 之后的两点补充**：① 该开关现在是**两级生效**——配置不装配，且分片数据源本身由工厂按需创建，不会在容器里留任何 `DataSource` 类型 bean（§6.3）；② 首轮压测正是在 `enabled=false` 下跑完的（否则所有非流水表 500，见 §6.6），所以**"关掉开关能正常跑业务"这条降级路径已被实测验证过**，不是纸面承诺。
 
 ---
 
@@ -302,13 +304,15 @@ spring:
 | 单测 H2 装配 | 几十个既有单测要改装配方式 |
 | 多租户插件的连接获取路径 | 租户隔离需要重新验一遍 |
 
-### 6.3 本项目的做法：**分片只覆盖一张表**
+> **W6-P5 实测补强（这条取舍的代价我们真的付了一次）**：即使**不走**教科书接法、只是"额外再声明一个 `DataSource` 类型的 bean"，也会掀掉基座主数据源——`DynamicDataSourceAutoConfiguration#dataSource` 是**无参** `@ConditionalOnMissingBean`（按 `javax.sql.DataSource` **类型**判空），容器里只要存在任何一个 DataSource 类型的 bean 它就整个跳过，于是 MyBatis / JdbcTemplate 按类型拿到的唯一 `DataSource` 就是 ShardingSphere 那个，非 `bc_stock_log` 的表一律 `TableNotFoundException`。详见 §6.3 与 §6.6。
+
+### 6.3 本项目的做法：**分片只覆盖一张表，且分片数据源不是 bean**
 
 ```
-主数据源（Dynamic Datasource，不动）
-  └── ruoyi-vue-pro.bc_stock_log + 其余 6 张表 + undo_log   ← Seata/多租户/Druid 全保留
+主数据源（基座 Dynamic Datasource，不动；Seata / 多租户 / Druid 全保留）
+  └── ruoyi-vue-pro.bc_stock_log + 其余 6 张表 + undo_log   ← 业务写入走这里（单表、本地事务）
 
-分片数据源（独立，StockLogShardingDataSourceConfiguration）
+分片数据源（**不是 Spring bean**：StockLogShardingDataSourceFactory 按需创建）
   └── ShardingSphereDataSource
         ├── pm_log_0（HikariCP → jdbc:mysql://...:13306/，schema 由 SQL 改写指定）
         ├── pm_log_1
@@ -317,8 +321,20 @@ spring:
         └── 规则：bc_stock_log → 32 片，STANDARD 分片（db/table 两个算法实例）
 ```
 
-- 分片数据源**只被** `StockLogShardingRepository`（路由计算）与 `StockLogShardingController`（运维只读探测）使用；
-- 业务写流水的 SQL 仍走主数据源的事务连接——**用 `StockLogShardingRule` 算出的物理表名拼进 SQL**，从而保证"库存行 + 流水行"在同一个本地事务里同成败（V1 行锁链路、W5 补偿链路都依赖这一点）。
+- 分片数据源**只被** `StockLogShardingRepository`（路由计算 + 分片读写）与 `StockLogShardingController`（运维只读探测）使用，由 `StockLogShardingDataSourceFactory`（`ObjectProvider` 延迟取配置 + 双检锁懒建 + 实现 `AutoCloseable`）创建，**不注册成 bean**；
+- 业务写流水的 SQL 仍走主数据源的事务连接——**用 `StockLogShardingRule` 算出的物理表名拼进 SQL**，从而保证"库存行 + 流水行"在同一个本地事务里同成败（V1 行锁链路、W5 补偿链路、W6-P1 的 Seata 出库链路都依赖这一点）；
+- **启动期断言** `StockLogPrimaryDataSourceGuard implements SmartInitializingSingleton`：校验"容器里必须有基座主数据源、且不能是 ShardingSphere"，把装配错位从"运行时 500"提前成"启动即失败"；
+- 主库 `JdbcTemplate` 由本类显式声明（`primaryJdbcTemplate`，运行时按 bean 名解析主库），因为 `JdbcTemplateAutoConfiguration` 是 `@ConditionalOnSingleCandidate(DataSource.class)`，分片数据源一旦参与类型推断它就不装配了。
+
+> **W6-P5 修复过程（三次尝试，全部失败，如实记）**：
+>
+> | 尝试 | 写法 | 结果 |
+> | --- | --- | --- |
+> | ① | `@Bean DataSource stockLogShardingDataSource(...)` | 基座 dataSource 被跳过 → MyBatis 拿到 ShardingSphere → 全表 500 |
+> | ② | 返回类型改窄成 `ShardingSphereDataSource` | 基座判空通过，但 `MybatisPlusAutoConfiguration` 的 `@ConditionalOnSingleCandidate` 看到"两个候选都没 @Primary"→ 静默不装配；补 `@Primary` 后 `SqlSessionFactory` 直接绑到 ShardingSphere → 又回到全表 500 |
+> | ③ | 去掉 `@Primary`、加 `@Lazy` | 仍然 500（`@Lazy` 挡不住类型探测） |
+>
+> 铁证是 `--debug` 的条件评估报告：`DynamicDataSourceAutoConfiguration#dataSource: Did not match: - @ConditionalOnMissingBean (types: javax.sql.DataSource; SearchStrategy: all) found beans of type 'javax.sql.DataSource' stockLogShardingDataSource`。**教训**：判断"某个自动配置为什么没生效"时，开 `--debug` 看条件评估报告，比读源码猜快得多（已记 `docs/ops/lessons-learned.md` L2-27）。
 
 ### 6.4 这个取舍的代价（诚实记录）
 
@@ -330,6 +346,35 @@ spring:
 | 需要额外维护 `pm_log_0..3` 的连接池 | 4 个 HikariCP × 10 连接 = 40 | 已计入 `middleware-limits.md` 的连接数预算 |
 
 **结论**：如果本项目是一个"全新的、只做流水的服务"，接管主数据源是更省事的选择。但它是**在已有 Seata/多租户/Druid 存量架构上加一张表的分片**，局部方案的风险面小一个数量级。
+
+### 6.5 替代方案与取舍（决策点 × 备选 × 为什么不选）
+
+> **W6-P4 定稿补齐**：本文章内已有大量"为什么不选 X"的论证（§2.4 分片键候选、§3.3 分片数、§4.3 拒绝 vs 广播、§5.2 停写 vs 双写、§6.2 接管 vs 局部、§7.1 取模 vs 一致性哈希），但**没有一张按决策点组织的速查表**。面试追问"你当时还考虑了什么"时，需要一眼能答的形态，故补本节（不重复展开，逐条指向正文）。
+
+| 决策点 | 选了什么 | 替代方案 | 为什么不选 |
+| --- | --- | --- | --- |
+| 分片对象 | 只分 `bc_stock_log` 一张表 | 材料域 7 张表全部拆 | 其余 6 张行数受主数据规模约束，收益远小于复杂度成本（§1） |
+| 分片键 | **`project_id`** | `id`（雪花）/ `material_id` / `tenant_id` / `create_time` / 复合键 | 雪花按时间是写热点；物料跨项目共享会让最高频查询变广播；单租户下 `tenant_id` 等于 1 片；时间分片热点集中；复合键让一半查询失去路由（§2.4） |
+| 分片数 | **4 库 × 8 表 = 32** | 2×8=16 / 8×8=64 / 4×32=128 | 16 库扩容跨面大；64 在本机 16G + Docker 跑不动 8 个实例；128 表让 DDL 与 `information_schema` 成本翻 4 倍（§3.3） |
+| 库表切分顺序 | **先 4 切库、再 8 切表** | 先 8 切表、再 4 切库 | 后者会让新建项目 1..8 全落同一个库，形成热点库（§3.2） |
+| 主键 | **雪花（应用侧 `ASSIGN_ID`）** | 自增 / UUID / ShardingSphere `SNOWFLAKE` keyGenerator | 自增在 32 表间重复、按 id 反查归属失效；UUID 无序造成索引页分裂；中间件生成与业务侧 `log.getId()` 不一致（§3.4） |
+| 跨片查询 | **拒绝（缺分片键抛 `1-102-120-000`）** | 广播聚合（32 片 UNION ALL 归并） | 深分页会在 32 片各翻数十万行；尾延迟由最慢分片决定；且 ShardingSphere **自己不会拒绝**（会广播并成功返回），守卫只能在应用侧（§4） |
+| 分片数据源装配 | **工厂按需创建（不是 bean）** | 注册成 `DataSource` bean / 改窄类型 / `@Lazy` / `@Primary` | 四种写法全部实测失败，根因是基座的按类型 `@ConditionalOnMissingBean` 与 `@ConditionalOnSingleCandidate`（§6.3 三次尝试表、§6.2 补强） |
+| 主数据源 | **不动（Dynamic Datasource + Druid + Seata + 多租户）** | 教科书接法（`spring.datasource` 换 sharding-jdbc 驱动） | 会一次性掀掉 Seata AT、Druid 监控、`@DS` 读写分离、H2 单测装配（§6.2） |
+| 迁移方式 | **短停写 + 纯 SQL 迁移** | 应用侧双写 + 影子对账 | 当前万级数据量下停写是秒级；双写要设计"一处成功一处失败"的语义与影子对账，代码改动与一致性风险都更大（§5.2） |
+| 扩容策略 | **取模 32（扩容走全量重分布）** | 一致性哈希 / Range 分片 / 预分片（提前 1024 分） | 一致性哈希让范围查询彻底失效、路由从"算一下"变"查一下"；Range 热点集中在新分片；预分片要到 64 片以上才回本（§7.1） |
+| 迁移校验硬指标 | **行数 + 逐片归属（3.1 + 3.4）** | 把"每片偏差 < 10%"当硬指标 | 真实存量天然不均（5 个项目只有 5 片有数据），拿它卡真实迁移会把正确迁移报成 27 个 WARN（§5.3） |
+| 切读后删单表 | **保留单表（T+2 才 TRUNCATE 分片）** | 切完立即删单表 | 有后台 Job/报表还在读单表时会**静默返回空**（比报错危险）；反向补齐必须以单表为目标（§5.4） |
+
+### 6.6 缺陷记录：分片数据源抢占主数据源（W6-P5）
+
+| 项 | 内容 |
+| --- | --- |
+| 现象 | `sharding.enabled=true`（默认）时 material 所有非 `bc_stock_log` 的表 SQL 全 `TableNotFoundException`，`POST /create` 直接 500；`sharding.enabled=false` 则完全正常 |
+| 影响 | 分片能力在 service 层**整体不可用**；W6-P5 首轮压测因此统一在 `sharding.enabled=false` 下执行并在报告 §1 显式声明（`perf-report-first-round.md` §6.1） |
+| 根因 | 分片数据源被声明成 `DataSource` 类型 bean → 基座 `@ConditionalOnMissingBean`（按类型判空）跳过主数据源装配 |
+| 修复 | 分片数据源**不再做成 bean**，改由 `StockLogShardingDataSourceFactory` 按需创建；另加启动期断言 Guard |
+| 验证 | 真库 + `sharding.enabled=true` + 经网关：`/create` code=0、`/stock/sharding/route?projectId=8001` → `pm_log_1.bc_stock_log_0`、`/topology` → 32 片齐备，V2 档对账 476:476:476:476、0 差异（出处：`docs/plans/plan-w6-consistency-report.md` 进度日志「P5 缺陷修复」） |
 
 ---
 
@@ -392,6 +437,26 @@ spring:
 | 3 | 停写式迁移只适合十万级以下 | 百万级迁移窗口不可接受 | 数据到千万级时改双写（5.2 的边界） |
 | 4 | 未做"分片数变更"的在线扩容 | 扩容 = 全量重分布 | 见 7.1 的路线 |
 | 5 | 分片数据源与主数据源的**连接数**要加总 | 4 × 10（分片）+ master/slave（主源） | 已计入 `docs/ops/middleware-limits.md` |
+| 6 | 分片开启下的**申领链路线到端压测**未在四组对照档里做过 | W6-P5 首轮四组压测统一在 `sharding.enabled=false` 下执行（`perf-report-first-round.md` §1/§6.1） | 修复后已有 8 并发 20s 的真库验收（§6.6），正式档位待 W8 |
+| 7 | 迁移脚本的行数级校验只做在当前数据量（存量 124 行） | 百万行存量未验证迁移窗口与 `INSERT ... SELECT` 的实际耗时 | W8 造数后重跑（5.2 的边界：十万级以下停写可行） |
+
+---
+
+## 10. 数字出处（W6-P4 定稿补齐）
+
+> 本文**不是**性能报告，**不含吞吐/延迟数字**。按 AGENTS R-6，"对外可引用的性能数字"只能出自 `docs/testing/`。本表把文内出现的所有数字标注"出处 + 能证明什么"。
+
+| 数字 | 出处 | 能证明什么 |
+| --- | --- | --- |
+| 4 库 × 8 表 = 32 片 | spec §6.3 + `StockLogShardingRule` 常量 | 拓扑定义（设计口径，非实测） |
+| `project_id ∈ [0,999]` 逐条比对"两段算法 ≡ `%32`" | `StockLogShardingRuleTest#testShardIndexEquivalentToMod32`（12 例） | 路由公式正确 |
+| `pid=1 → pm_log_1.bc_stock_log_0`、`pid=4 → pm_log_0.bc_stock_log_1`、`pid=31 → pm_log_3.bc_stock_log_7` | `StockLogShardingRoutingIntegrationTest`（6 例，H2 真执行）的 `Actual SQL` | 真路由正确 |
+| 迁移：源 124 行、分片合计 124 行；`SUM(quantity)` 3426.5 == 3426.5；归属错位 32 片全 0 | `sql/buildcloud/14-stock-log-migrate.sql` 在 `bc-mysql` 实跑（附录 A.2） | 迁移脚本在真实存量上正确 |
+| 造数 1000 条：31~32 行/片、均值 31.25、偏差 −0.8%~+2.4%、错位 0 | 附录 A.3 | 路由分布均匀（仅对均匀造数成立，见 §5.3） |
+| 连通样例行（`information_schema` 里 40 个 `db=NULL` 连接 = 4 池 × 10） | `perf-report-first-round.md` §6.1（W6-P5 抓到的现象） | 分片池确实被创建过（缺陷证据，已被 §6.6 的修复消除） |
+| 32 片齐备、`projectId=8001 → pm_log_1.bc_stock_log_0`、V2 档对账 476:476:476:476 | `docs/plans/plan-w6-consistency-report.md` 进度日志「P5 缺陷修复」 | 修复后分片在真库 + 真链路下可用 |
+
+**未取得**：分片开启与关闭的吞吐对比、百万行存量的迁移耗时、跨片并行聚合的实测延迟（本项目直接否决了广播聚合，故未测）。
 
 ---
 
@@ -461,8 +526,9 @@ INSERT ... VALUES (14, 31, ...)
 | `framework/sharding/StockLogShardingRule.java` | 路由公式（纯函数，含 32 片常量与名字集合） |
 | `framework/sharding/StockLogShardingAlgorithm.java` | ShardingSphere STANDARD 算法（库/表两实例，缺分片键拒绝） |
 | `framework/sharding/StockLogShardingRepository.java` | 应用侧路由入口（`routeQualifiedTable` 等） |
-| `framework/sharding/StockLogShardingDataSourceConfiguration.java` | 分片数据源装配（`@ConditionalOnProperty` 开关） |
+| `framework/sharding/StockLogShardingDataSourceConfiguration.java` | 分片数据源装配（`@ConditionalOnProperty` 开关）+ 主库 `JdbcTemplate` + 启动期断言 Guard；**不再声明 DataSource bean**（§6.3） |
+| `framework/sharding/StockLogShardingDataSourceFactory.java` | 分片数据源的**持有者**：`ObjectProvider` 延迟取配置 + 双检锁懒建 + `AutoCloseable`（W6-P5 新增，§6.3） |
 | `framework/sharding/StockLogShardingProperties.java` | `buildcloud.material.sharding.*` 配置绑定 |
 | `framework/sharding/StockLogShardingException.java` | 分片契约违规（编程错误） |
 | `controller/admin/stock/StockLogShardingController.java` | 运维只读：`/route` 路由预览、`/topology` 拓扑与行数 |
-| 测试 3 个类 | 规则 12 例 + H2 真路由 6 例 + 真 MySQL 2 例 |
+| 测试 | 规则 12 例 + H2 真路由 6 例 + 真 MySQL 2 例；W6-P5 新增 `StockLogShardingDataSourceContractTest`（6 例，钉住"分片数据源不参与按类型装配"这条契约） |
