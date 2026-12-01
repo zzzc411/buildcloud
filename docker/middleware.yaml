@@ -166,7 +166,20 @@ services:
     command: sh mqbroker -n rocketmq-namesrv:9876 -c /home/rocketmq/conf/broker.conf
     environment:
       <<: *tz
-      JAVA_OPT_EXT: "-Xms512m -Xmx512m -Xmn128m -XX:MaxDirectMemorySize=128m"
+      # 【W6-L3-25 实证修复】MaxDirectMemorySize 必须是 256m，原来 128m 会导致
+      # 事务消息**静默失效**：Broker 的 TransactionalMessageCheckService 每次回查都要
+      # 分配 ~4MB direct buffer，128MB 在几十次回查后耗尽 → OutOfDirectMemoryError →
+      # half 消息永远无法转正 → 消费者收不到消息（表象是"事务消息不投递"）。
+      # 排查见此条用的证据：container `/home/rocketmq/logs/rocketmqlogs/transaction.log`
+      # 里 `failed to allocate 4259840 byte(s) of direct memory (used: 131792896, max: 134217728)`。
+      # 同期延时消息正常（不走回查），所以极易误判为"事务消息功能坏"。
+      #
+      # 为什么定 256m（不是 192m 或 320m）：
+      # · 单次回查分配 ≈ 4MB（见上面的 allocate 4259840 bytes），峰值并发回查约 8~16 路
+      #   → 瞬时需求 32~64MB，256MB 留了 4 倍以上余量；
+      # · 16G 开发机 Docker VM 7.5GiB，Broker 堆 512m + direct 256m 仍在限额内
+      #   （见 docs/ops/middleware-limits.md）。
+      JAVA_OPT_EXT: "-Xms512m -Xmx512m -Xmn128m -XX:MaxDirectMemorySize=256m"
     ports:
       - "127.0.0.1:${RMQ_BROKER_HOST_PORT:-10911}:10911"
     volumes:

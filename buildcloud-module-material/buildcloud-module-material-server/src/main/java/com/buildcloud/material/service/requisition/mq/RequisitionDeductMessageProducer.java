@@ -1,6 +1,8 @@
 package com.buildcloud.material.service.requisition.mq;
 
 import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
+import static cn.iocoder.yudao.framework.web.core.util.WebFrameworkUtils.HEADER_TENANT_ID;
 import com.buildcloud.material.enums.stock.RequisitionMqConstants;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -73,8 +75,34 @@ public class RequisitionDeductMessageProducer {
         if (message == null || StrUtil.isBlank(reqNo)) {
             throw new IllegalArgumentException("事务消息的 message/reqNo 不能为空");
         }
+        // 【W6-L3-25 修复】必须显式把 tenantId 放进 Spring Message 的 header。
+        //
+        // 因果链（实测定位，见 lessons L3-25）：原来只写 payload 不写 header →
+        // ① 基座 TenantRocketMQSendMessageHook 读 TenantContextHolder，把 tenantId 写进
+        //    RocketMQ **原生 userProperty**（消息发出去后才有，Spring Message 层拿不到）；
+        // ② 但 executeLocalTransaction（本地事务回调）跑在 RocketMQ 客户端回调线程，
+        //    该线程的 TenantContextHolder 是空的；
+        // ③ 监听器只能从 Spring Message header 恢复租户 → 读到 null → 不设置上下文；
+        // ④ markSubmitted 的 DB 更新抛 `TenantContextHolder 不存在租户编号` NPE；
+        // ⑤ 监听器捕获异常 → 返回 ROLLBACK → **half 消息被 Broker 丢弃** → 消费者永远收不到。
+        // 表象是「事务消息不投递」，实际是「本地事务在缺租户上下文时必然失败」。
+        //
+        // 为什么在**发送时**取 TenantContextHolder 是安全的：send() 由 V2 提交处理器在
+        // HTTP 请求线程里调用，此刻上下文完整（Web 过滤器已从 tenant-id 请求头设置好）。
+        Long tenantId = TenantContextHolder.getTenantId();
+        MessageBuilder<RequisitionDeductMessage> builder = MessageBuilder.withPayload(message);
+        if (tenantId != null) {
+            builder.setHeader(HEADER_TENANT_ID, String.valueOf(tenantId));
+        } else {
+            // 没有租户上下文时不能静默发送：本地事务回调必然失败、消息会被丢，
+            // 表现为「提交成功但库存永不扣」，是最难排查的一类故障。宁可当场失败。
+            log.error("[send][发送时 TenantContextHolder 为空，拒绝发送事务消息（否则本地事务必然回滚）reqNo={}]",
+                    reqNo);
+            throw new IllegalStateException("发送扣减事务消息时缺少租户上下文：reqNo=" + reqNo
+                    + "（checkLocalTransaction 依赖消息头里的 tenant-id 才能恢复上下文）");
+        }
         TransactionSendResult result = rocketMQTemplate.sendMessageInTransaction(DESTINATION,
-                MessageBuilder.withPayload(message).build(), reqNo);
+                builder.build(), reqNo);
 
         SendStatus sendStatus = result == null ? null : result.getSendStatus();
         if (sendStatus != SendStatus.SEND_OK) {

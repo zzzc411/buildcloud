@@ -817,20 +817,52 @@ V2 的提交接口是「客户端超时 + 重试」形态，同一条消息重�
 
 ---
 
-### L3-25 RocketMQ 5.3.1 Docker 环境下事务消息 half 消息不 commit（W5-P2/W6-P5 实证）
+### L3-25 RocketMQ 事务消息"静默不投递"的两个叠加根因：**Broker 直接内存耗尽** + **本地事务缺租户上下文**（W5-P2/W6-P5 实证，已闭环）
 
-**现象**：sendMessageInTransaction 返回 SEND_OK + COMMIT_MESSAGE，消费者注册正常，但业务 topic 里的消息**从未被投递**。RMQ_SYS_TRANS_HALF_TOPIC 有消息但 RMQ_SYS_TRANS_OP_HALF_TOPIC 不存在（Broker 的事务状态回查服务没有处理任何 half 消息）。
+**现象（极具误导性）**：`sendMessageInTransaction` 返回 SEND_OK + COMMIT_MESSAGE，消费者正常注册，但业务 topic 的 offset 不增长、消费者永远收不到消息；`RMQ_SYS_TRANS_HALF_TOPIC` 持续堆积。同环境**延时消息完全正常**（不走回查），极易误判为"事务消息功能坏了"。
 
-**对照**：同环境的**延时消息**（setDelayTimeLevel(1)）**正常投递**（探针测试绿），说明 Broker 本身的存储与投递机制没有问题。
+## 根因一：Broker `MaxDirectMemorySize` 太小（**环境问题，最终真凶**）
 
-**排查方向**（均未闭环，记入 lessons §四 #8）：
-1. Broker 5.3.1 的事务消息回查服务（TransactionalMessageService）是否在 Docker 下正常启动
-2. RMQ_SYS_TRANS_HALF_TOPIC 的消费线程是否被 disableConsumeBySysFlag 等配置屏蔽
-3. RocketMQ 5.x 与 Spring RocketMQ starter 2.3.6 的事务消息兼容性
+容器里 `JAVA_OPT_EXT=... -XX:MaxDirectMemorySize=128m`。Broker 的 `TransactionalMessageCheckService` 每次回查要分配 ~4MB direct buffer，几十次回查后耗尽：
 
-**当前处置**：W5-P2/P3/P6 的代码正确性由 **H2 单测 + Mock 覆盖**；端到端事务消息验证标记为「环境不具备，待修复」。**如实告知：V2 的 MQ 异步落库在当前环境未验证**。
+```
+java.lang.OutOfDirectMemoryError: failed to allocate 4259840 byte(s) of direct memory
+(used: 131792896, max: 134217728)
+  at TransactionalMessageServiceImpl.putBackToHalfQueueReturnResult(TransactionalMessageServiceImpl.java:485)
+  at TransactionalMessageServiceImpl.check(TransactionalMessageServiceImpl.java:301)
+```
 
-**影响面**：W5 全链路（V2 申领）依赖此能力。生产环境需要验证此能力。
+**为什么难查**：这个异常打在容器内 `rocketmqlogs/transaction.log`，**不出现在 docker logs**；客户端只看到"消息没来"。half 消息因回查失败被反复放回队列，永远无法转正。
+
+**修复**：`JAVA_OPT_EXT` 的 `MaxDirectMemorySize` 提到 **256m**（`docker/middleware.yaml`）。改后立即恢复。
+
+**排查动作（下次直接照做）**：
+```bash
+docker inspect bc-rmq-broker --format '{{json .Config.Env}}' | grep JAVA_OPT_EXT
+docker exec bc-rmq-broker tail -50 /home/rocketmq/logs/rocketmqlogs/transaction.log
+docker exec bc-rmq-broker sh -c 'cd /home/rocketmq/rocketmq-5.3.1 && sh bin/mqadmin consumerProgress -n rocketmq-namesrv:9876 -g <consumer-group>'
+```
+判断要点：`#Diff` 不为 0 且 `#LastTime` 不更新 → Broker 侧没转正；对照 transaction.log 找 `OutOfDirectMemoryError`。
+
+> 注意 `mqadmin` 必须传**容器内可达的 namesrv 地址**（`rocketmq-namesrv:9876`）；传 `127.0.0.1:9876` 会报 `connect to null failed`。
+
+## 根因二：本地事务回调线程缺租户上下文（**代码问题**，同一故障链上的另一环）
+
+`executeLocalTransaction` 跑在 RocketMQ 客户端回调线程，`TenantContextHolder` 是空的。监听器靠 `message.getHeaders().get(HEADER_TENANT_ID)` 恢复，但生产者原来只写 payload **没写 header** → tenantId=null → `markSubmitted` 的 DB 更新抛 `TenantContextHolder 不存在租户编号` NPE → 本地事务返回 ROLLBACK → half 消息被丢弃。
+
+**修复**（`RequisitionDeductMessageProducer#send`）：发送时显式
+`builder.setHeader(HEADER_TENANT_ID, String.valueOf(TenantContextHolder.getTenantId()))`；
+且 tenantId 为 null 时**直接拒绝发送**（否则本地事务必然失败、消息被丢，表现为"提交成功但库存永不扣"）。
+
+## 修复后的端到端验证（真库 + 真 MQ）
+
+```
+submit → status=1（已提交，等消费）
+15s 后：单据 status=2 / 库存 1000000→999900（version=1）/ 流水 1 条 -100 / Redis 999900
+→ 单据数 == 流水数 == 扣减量 == Redis 扣减量，四方一致
+```
+
+**教训**：`sendMessageInTransaction` 返回 COMMIT **不等于**消息已投递——它只表示客户端本地事务提交成功；Broker 侧转正失败会被完全吞掉。排查 MQ 事务消息必须**同时看三处**：客户端日志、Broker 的 `transaction.log`、`consumerProgress` 的 Diff。
 
 ---
 ## 四、待验证 / 已知未闭环
