@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 用途 | 沉淀 W0-W8 开发过程中**真实踩到的坑**与验证过的做法，供后续 Phase、子智能体派发上下文包、面试复盘复用 |
-| 版本 | v2.4（覆盖 W0-W7P1，2026-12-01；70 条） |
+| 版本 | v2.5（覆盖 W0-W7P2，2026-12-01；74 条） |
 | 迭代方式 | **追加式**：每个 Phase 收尾时追加条目，不删旧条目（已失效的标记「已失效」并注明原因） |
 | 定位 | 不是教程，是「本项目在这台机器、这套基座上，什么会真的坏」的证据清单 |
 
@@ -916,6 +916,66 @@ docker exec bc-postgres psql -U buildcloud -d buildcloud_ai -c "ALTER USER build
 1. **不要用裸 `@SpringBootTest` 跑单测**——它会加载完整 `XxxServerApplication`，走 Nacos 拉配置，把 `application-unit-test.yaml` 的本地配置覆盖掉，还慢。
 2. **需要读环境变量的组件，在代码里加一层 `System.getenv()` 兜底**（本项目的 `AiVectorDataSourceFactory` 就是这么做的），不要完全依赖 `@Value`/`Environment` 占位符解析。
 3. 每个用 `BaseDbUnitTest` 的模块**必须自带 `src/test/resources/sql/clean.sql`**（内容可以是注释 + `SELECT 1`），否则每个用例结束时抛 `ScriptStatementFailedException`——`@Sql` 是硬依赖文件存在。
+
+---
+### L2-30 Tika 3.x 移除了 `Metadata.TITLE/AUTHOR/RESOURCE_NAME_KEY` 等常量（W7-P2 实证）
+
+**现象**：`import org.apache.tika.metadata.Metadata` 后写 `Metadata.TITLE` 编译报「找不到符号」。
+
+**根因**：Tika 3.x 把这些常量统一迁到 `TikaCoreProperties` 类里，`Metadata` 上只剩少量键。
+
+**解法**：直接用**标准键名字符串**，避免绑死具体版本的常量类：
+```java
+metadata.set("resourceName", fileName);   // 原 Metadata.RESOURCE_NAME_KEY
+metadata.get("dc:title");                 // 原 Metadata.TITLE
+metadata.get("dc:creator");               // 原 Metadata.AUTHOR
+```
+**教训**：三方库**大版本升级会移动常量**。用字符串键反而更稳（元数据键名是 Dublin Core 标准，跨版本不变）。
+
+### L2-31 `tika-parsers-standard-package` 与 `feign-okhttp` 的传递依赖都是 optional，**不传编译 classpath**（W7-P2 实证）
+
+两次连续踩同一个坑（L2-4 的第 N 次复现）：
+
+| 依赖 | 现象 | 解决 |
+| --- | --- | --- |
+| `tika-parsers-standard-package` | 编译报 `org.apache.tika.parser` 不存在 | **显式声明 `tika-core`**（聚合包把 core 标成 provided/optional） |
+| `feign-okhttp` → `okhttp` | 编译报 `okhttp3` 不存在 | **显式声明 `okhttp`** |
+
+**规律**：只要代码里直接 `import` 某个第三方类，就**必须**在本模块 pom 显式声明它——不能依赖别人的传递依赖，尤其是 `optional`/`provided` 作用域。
+**排查命令**：`mvn dependency:tree -pl <module> -Dincludes=<groupId>`，看到 `:compile` 才说明真的进了 classpath。
+
+### L1-10 阿里云镜像上 `okhttp:5.5.1` 的 jar 是**残缺的**（1KB，仅 META-INF），必须锁 4.11.0（W7-P2 实证）
+
+**现象**：pom 里不写版本、走 Spring Boot BOM 托管的 `okhttp:5.5.1`，`dependency:tree` 显示 `:compile`，但编译报「程序包 okhttp3 不存在」。
+
+**排查**：
+```powershell
+# 直接看 jar 里有没有类文件
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$z = [IO.Compression.ZipFile]::OpenRead("<repo>\com\squareup\okhttp3\okhttp\5.5.1\okhttp-5.5.1.jar")
+$z.Entries | Where-Object { $_.FullName -match 'OkHttpClient' }   # → 空
+# 对比 4.11.0：769KB / 341 个类，有 okhttp3/OkHttpClient.class
+```
+**5.5.1 的 jar 只有 1KB**，删掉重下也一样（镜像上的文件本身就是坏的）。
+**解决**：显式锁 `4.11.0`（本地完整、Java 生态长期稳定版本），并在 pom 注释里写明原因。
+
+**通用排查法**：编译报「找不到某个包」但 `dependency:tree` 显示在 classpath 里 → **先怀疑 jar 是坏的**，用 ZipFile 打开看条目数，比看大小更准。
+
+### L2-32 pg_trgm 的 `%` 操作符用**全局阈值 0.3**，对「短关键词 vs 长段落」几乎永不命中（W7-P2 实证）
+
+**现象**：文档里明明有 `GB50300-2013`，用 `content % 'GB50300'` 却召回不到。
+
+**根因**：`%` 操作符用的是 `pg_trgm.similarity_threshold`（**默认 0.3**）。而 `"GB50300"` 与一个 80 字段落的**三元组相似度只有约 0.05**——短串对长文的 trgm 相似度天然很低。
+
+**这是混合检索的一个隐形陷阱**：关键词通道的职责恰恰是「专有名词/编号精确命中」（向量检索最容易漏的），用全局 0.3 阈值等于把这个通道废掉。
+
+**解法**：改用 `similarity(content, ?) >= ?` **显式传阈值**（默认 0.01 = 至少一个三元组重叠），阈值可通过配置调参：
+```sql
+SELECT ..., similarity(content, ?) AS sim
+FROM bc_ai_chunk WHERE tenant_id = ?
+  AND similarity(content, ?) >= 0.01
+ORDER BY sim DESC LIMIT ?
+```
 
 ---
 ## 四、待验证 / 已知未闭环

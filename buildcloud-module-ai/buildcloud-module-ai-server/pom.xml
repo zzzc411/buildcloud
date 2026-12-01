@@ -82,13 +82,22 @@
           OpenAI 兼容 HTTP 客户端（DeepSeek chat + 百炼 embedding 都是 OpenAI 协议）
           为什么用 OkHttp 而不是 RestTemplate：
             ① SSE 流式输出需要「边读边写」的能力，RestTemplate 对 streaming 支持很弱；
-            ② 基座本身已带 OkHttp（yudao-spring-boot-starter-web 传递），不算新增依赖；
-            ③ 超时/重试/连接池配置直观。
-          版本由 spring-boot-dependencies 托管。
+            ② 超时/重试/连接池配置直观；
+            ③ 后续 P3 的 SSE 流式输出复用同一个 OkHttpClient。
+          为什么**显式声明**（W7-P2 实证）：
+            feign-okhttp 引入的 okhttp 是 optional 依赖，不会传递到本项目编译 classpath
+            （编译报"程序包 okhttp3 不存在"）。这也是 L2-4 的又一实例——
+            凡是要在代码里直接 import 的第三方包，都必须显式声明。
+          为什么**锁 4.11.0 而不走 BOM 托管的 5.5.1**（W7-P2 实证）：
+            阿里云镜像上 okhttp 5.5.1 的 jar 是**残缺的**（只有 1KB，仅含 META-INF，
+            没有 okhttp3/OkHttpClient.class），编译报"程序包 okhttp3 不存在"。
+            4.11.0 的 jar 完整（769KB / 341 个类），且是 Java 生态长期稳定版本。
+            等镜像修复或换仓库时再评估升级。
         -->
         <dependency>
             <groupId>com.squareup.okhttp3</groupId>
             <artifactId>okhttp</artifactId>
+            <version>4.11.0</version>
         </dependency>
 
         <!--
@@ -97,8 +106,20 @@
           为什么不在基座上直接加 tika-parsers：
             tika-parsers 会带入几十个传递依赖（POI、PDFBox、各种格式解析器），
             只有 AI 模块需要它 → 放在本模块，不影响其它服务的启动速度与 jar 体积。
+
           tika-parsers-standard-package = 标准格式合集（含 PDF/Word/Excel/TXT）
+
+          为什么还要**显式声明 tika-core**（W7-P2 实证）：
+            tika-parsers-standard-package 是聚合包，它的 tika-core 依赖被标成 provided/optional
+            （避免与调用方重复），**不会传递到编译 classpath**。
+            结果是 `import org.apache.tika.parser.AutoDetectParser` 编译报"程序包不存在"。
+            显式声明 tika-core 后解决。这也是 L2-4「optional 依赖不传递」的又一实例。
         -->
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-core</artifactId>
+            <version>3.3.1</version>
+        </dependency>
         <dependency>
             <groupId>org.apache.tika</groupId>
             <artifactId>tika-parsers-standard-package</artifactId>
