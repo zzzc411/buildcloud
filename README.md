@@ -228,7 +228,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\scan-secrets.ps1
 | W4 | 材料域 V1（同步链路）+ 申领审批闭环 | ✅ 完成（2026-11-28） |
 | W5 | 高并发改造 V2（Lua 预扣 / 事务消息 / 延迟关单 / 对账 / 防护组件） | ✅ 完成（2026-11-30） |
 | W6 | Seata + 分库分表 + 异步报表 + 首轮压测 | ✅ 完成（2026-12-01） |
-| W7 | AI 模块（RAG / SSE / 引用溯源 / 动态 LLM 配置） | ⬜ |
+| W7 | AI 模块（RAG / 混合检索 / 引用溯源 / 拒答 / Token 治理） | ✅ 完成（2026-12-01） |
 | W8 | 终版压测 + 云服务器部署上线 + 文档收官 | ⬜ |
 
 每周验收标准见 spec §9；实时状态见 [docs/plans/00-overview.md](docs/plans/00-overview.md)。

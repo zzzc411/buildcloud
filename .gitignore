@@ -38,10 +38,26 @@ nacos-data/
 
 # ---- 数据与运行时 ----
 # 注意：这里必须锚定到仓库根目录（前导 /）。写成裸 `data/` 会按「任意层级」匹配，
-# 从而把 Java 包目录 .../controller/admin/dict/vo/data/ 一并忽略掉——
+# 从而把 Java 包目录 .../controller/admin/dict/vo/data/
+
+# ─── 服务模块内的运行时数据目录（W8-P9 实证）───────────────────────────────
+# 上面的 /data/ **只锚定仓库根目录**（见上面那段关于 DictData*VO 的说明），
+# 所以模块内的 data/ 不会匹配 —— MinerU 解析时把 250MB 模型文件写进了
+# buildcloud-module-ai/.../data/mineru-work/，差点被 git add -A 提交（还被 GitHub 拒收）。
+#
+# 修法：**精确排除**这些模块级运行时目录，而不是用裸 `data/`（那会重新踩 DictData*VO 的坑）。
+**/buildcloud-module-*/data/ 一并忽略掉——
 # 基座 system 模块的 DictData*VO 四个类就在该包里，一旦被忽略，全新 clone 后
 # yudao-module-system-server 直接编译失败（本地因文件仍在磁盘上而看不出来）。
 /data/
+
+# ─── 服务模块内的运行时数据目录（W8-P9 实证）───────────────────────────────
+# 上面的 /data/ **只锚定仓库根目录**（见上面那段关于 DictData*VO 的说明），
+# 所以模块内的 data/ 不会匹配 —— MinerU 解析时把 250MB 模型文件写进了
+# buildcloud-module-ai/.../data/mineru-work/，差点被 git add -A 提交（还被 GitHub 拒收）。
+#
+# 修法：**精确排除**这些模块级运行时目录，而不是用裸 `data/`（那会重新踩 DictData*VO 的坑）。
+**/buildcloud-module-*/data/
 mysql-data/
 pg-data/
 minio-data/
