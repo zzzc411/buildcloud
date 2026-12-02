@@ -203,7 +203,7 @@ buildcloud:
     #   Environment 后下一次请求即可读到新值——这是设计意图，但 W4-P4 只实测了启动参数这条路径。
     #   W5 压测前请先用「改 Nacos → 看 factory 日志/看 submit 行为」验证一次再下结论。
     # 未配置时按 V1 处理（删掉本行也能跑）。
-    requisition-mode: V1
+    requisition-mode: V2
 
     # 库存对账（spec v1.2 §6.1 步骤⑦；读取方 com.buildcloud.material.framework.job.config.ReconcileProperties）
     #

@@ -1,0 +1,25 @@
+﻿{
+    "theoretical":  {
+                        "singleThreadQps":  11.4,
+                        "utilizationPercent":  3.9,
+                        "qpsAt100Concurrency":  1136,
+                        "measuredQps":  44.87
+                    },
+    "timestamp":  "2026-12-02 19:57:27",
+    "create":  {
+                   "P50":  55,
+                   "Avg":  55.8,
+                   "Min":  40,
+                   "Max":  102,
+                   "P95":  102
+               },
+    "submit":  {
+                   "P50":  88,
+                   "Avg":  91.6,
+                   "Min":  68,
+                   "Max":  127,
+                   "P95":  127
+               },
+    "rounds":  20,
+    "warmup":  3
+}

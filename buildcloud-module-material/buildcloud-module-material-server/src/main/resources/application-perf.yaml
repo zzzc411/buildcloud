@@ -1,0 +1,55 @@
+# =============================================================================
+# 筑云 BuildCloud — 性能压测专用配置覆盖（W8，性能瓶颈定位）
+#
+# 用途：本文件只在**压测时**通过 --spring.config.additional-location 叠加，
+#       不参与正常启动，避免影响开发环境的资源占用。
+#
+# 背景（见 docs/testing/perf-bottleneck-analysis.md）：
+#   实测并发利用率只有 3.9%（单请求 88ms，100 并发理论应 1136 QPS，实测 44.87）。
+#   jstack 显示 546 个线程全部 WAITING 而非 RUNNABLE —— 不是在算，是在等 I/O。
+#   头号嫌疑是 Druid 连接池默认值太小（基座默认 max-active=20），
+#   20 个连接只能支撑 20 个并发 DB 操作，其余全部排队。
+#
+# 本文件把连接池、线程池、JVM 相关参数按压测需要调大，用于**验证瓶颈假设**。
+# 如果调大后 QPS 显著提升，就证明「瓶颈在环境配置而非架构」。
+# =============================================================================
+
+spring:
+  datasource:
+    druid:
+      # ---- 连接池核心参数 ----
+      # 默认 20 → 100：100 并发时每个请求至少一次 DB 操作，20 个连接必然排队
+      initial-size: 20
+      min-idle: 20
+      max-active: 100
+      # 获取连接超时（默认可能很长，导致请求看起来"卡住"而不是快速失败）
+      max-wait: 3000
+      # 连接有效性检测（减少拿到坏连接的概率）
+      test-while-idle: true
+      test-on-borrow: false
+      test-on-return: false
+      validation-query: SELECT 1
+      # 保活：避免连接被 MySQL 的 wait_timeout 断开
+      keep-alive: true
+      # 物理连接最长存活（避免长时间运行后连接老化）
+      phy-max-use-count: 10000
+
+  # ---- Tomcat 线程池 ----
+  server:
+    tomcat:
+      threads:
+        # 默认 max=200，300 并发时会排队；调到 400 支撑更高并发
+        max: 400
+        min-spare: 50
+      # 连接队列（超过 max 线程后的缓冲）
+      accept-count: 200
+      # 最大连接数
+      max-connections: 8192
+
+# ---- RocketMQ 消费并发度 ----
+# V2 的异步扣减靠消费者，默认并发度不足会让「预扣快、落库慢」
+rocketmq:
+  consumer:
+    # 消费线程数（默认较小）
+    consume-thread-max: 64
+    consume-thread-min: 20
