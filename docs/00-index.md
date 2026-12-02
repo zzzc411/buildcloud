@@ -98,6 +98,7 @@ docs/
 | `testing/demo-script-w4.md` | 2026-11-28 | 生效 | W4 端到端演示走查手册（申领→会签→出库→退料→对账，含 curl 与对账 SQL；**非性能报告**） |
 | `testing/smoke-w5.md` | 2026-11-29 | 生效 | **W5 高并发冒烟报告**（三断言全过；V2 吞吐数据缺，移交 W6 正式压测） |
 | `testing/eval-qa-set.md` | 2026-12-01 | 生效 | **W7 RAG 评测报告**（20 题 100%，拒答 5/5；含 mock vs 真实模型对比与判分 bug 复盘） |
+| `testing/frontend-integration-audit-2026-12-02.md` | 2026-12-02 | 生效 | **前后端联调审查报告**（自研前端页面 0 个、菜单组件缺文件、W2 四件套 Vue 未落地、前端 src 817 文件未入库） |
 | `decisions/003-bpm-callback-forwarder.md` | 2026-11-27 | 生效 | ADR-003：BPM 审批结果跨服务回调转发器（push，含 pull 降级预案） |
 | `decisions/002-nacos-namespace.md` | 2026-11-25 | 生效 | ADR-002：本地 Nacos 命名空间改用 public（临时，W2 再评估） |
 | `architecture/arch-overview-v0.md` | 2026-11-25 | 生效 | 架构图 v0（读码定稿版，含与 spec §3.1 差异标注） |

@@ -1,0 +1,105 @@
+﻿{
+    "checks":  [
+                   {
+                       "Page":  "项目台账",
+                       "Api":  "/buildcloud-project/project/page?pageNo=1\u0026pageSize=10",
+                       "Ok":  true,
+                       "Rows":  10,
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "合同管理",
+                       "Api":  "/buildcloud-project/contract/page?pageNo=1\u0026pageSize=10",
+                       "Ok":  true,
+                       "Rows":  2,
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "收付款计划",
+                       "Api":  "/buildcloud-project/contract/payment-plan/page?pageNo=1\u0026pageSize=10",
+                       "Ok":  true,
+                       "Rows":  "-",
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "申领管理",
+                       "Api":  "/buildcloud-material/requisition/page?pageNo=1\u0026pageSize=10",
+                       "Ok":  true,
+                       "Rows":  10,
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "库存查询",
+                       "Api":  "/buildcloud-material/stock/page?pageNo=1\u0026pageSize=10",
+                       "Ok":  true,
+                       "Rows":  10,
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "库存流水",
+                       "Api":  "/buildcloud-material/stock/stock-log/page?pageNo=1\u0026pageSize=10\u0026projectId=8001",
+                       "Ok":  true,
+                       "Rows":  7,
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "物料管理",
+                       "Api":  "/buildcloud-material/material/page?pageNo=1\u0026pageSize=10",
+                       "Ok":  true,
+                       "Rows":  10,
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "供应商管理",
+                       "Api":  "/buildcloud-material/supplier/page?pageNo=1\u0026pageSize=10",
+                       "Ok":  true,
+                       "Rows":  "-",
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "物料分类",
+                       "Api":  "/material/category/list",
+                       "Ok":  true,
+                       "Rows":  7,
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "报表任务",
+                       "Api":  "/buildcloud-report/job/page?pageNo=1\u0026pageSize=10",
+                       "Ok":  true,
+                       "Rows":  "-",
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "用户管理",
+                       "Api":  "/system/user/page?pageNo=1\u0026pageSize=5",
+                       "Ok":  true,
+                       "Rows":  5,
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "角色管理",
+                       "Api":  "/system/role/page?pageNo=1\u0026pageSize=5",
+                       "Ok":  true,
+                       "Rows":  5,
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "文件管理",
+                       "Api":  "/infra/file/page?pageNo=1\u0026pageSize=5",
+                       "Ok":  true,
+                       "Rows":  "-",
+                       "Issues":  ""
+                   },
+                   {
+                       "Page":  "待办任务",
+                       "Api":  "/bpm/task/todo-page?pageNo=1\u0026pageSize=5",
+                       "Ok":  true,
+                       "Rows":  2,
+                       "Issues":  ""
+                   }
+               ],
+    "timestamp":  "2026-12-03 01:17:05",
+    "total":  14,
+    "passed":  14
+}

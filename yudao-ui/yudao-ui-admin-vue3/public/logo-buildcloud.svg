@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!--
+    筑云 BuildCloud 图标
+
+    设计思路：
+      · 主体是「楼宇」——三栋高低错落的建筑，直接对应建筑行业
+      · 楼体用渐变蓝（#2b7cd3 → #4dabf7），代表专业与科技
+      · 右侧用折线连成「云」的轮廓（#66d9e8），呼应「筑云」的云
+      · 底部一条浅色地平线，让构图有落地感
+
+    为什么不用复杂的插画：
+      侧边栏 Logo 显示尺寸只有 38×38，细节一多就糊成一团。
+      所以只用三个元素（楼、云线、地平线），保证小尺寸下依然可辨识。
+  -->
+  <defs>
+    <linearGradient id="buildingGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4dabf7"/>
+      <stop offset="100%" stop-color="#2b7cd3"/>
+    </linearGradient>
+    <linearGradient id="cloudGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#66d9e8"/>
+      <stop offset="100%" stop-color="#3bc9db"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 圆角背景（让图标在深浅色主题下都有边界） -->
+  <rect x="0" y="0" width="128" height="128" rx="26" fill="#0b2135"/>
+
+  <!-- 三栋楼：中间最高，左右递减 -->
+  <rect x="30" y="56" width="22" height="44" rx="3" fill="url(#buildingGrad)" opacity="0.75"/>
+  <rect x="56" y="40" width="24" height="60" rx="3" fill="url(#buildingGrad)"/>
+  <rect x="84" y="64" width="20" height="36" rx="3" fill="url(#buildingGrad)" opacity="0.6"/>
+
+  <!-- 楼体窗户（2px 小方块，小尺寸下呈现为纹理，不会糊） -->
+  <g fill="#0b2135" opacity="0.55">
+    <rect x="60" y="48" width="4" height="4" rx="1"/>
+    <rect x="68" y="48" width="4" height="4" rx="1"/>
+    <rect x="60" y="58" width="4" height="4" rx="1"/>
+    <rect x="68" y="58" width="4" height="4" rx="1"/>
+    <rect x="60" y="68" width="4" height="4" rx="1"/>
+    <rect x="68" y="68" width="4" height="4" rx="1"/>
+    <rect x="35" y="64" width="4" height="4" rx="1"/>
+    <rect x="43" y="64" width="4" height="4" rx="1"/>
+    <rect x="88" y="72" width="4" height="4" rx="1"/>
+  </g>
+
+  <!-- 云：三段折线连成的简笔轮廓，压在楼顶上方 -->
+  <path d="M24 44 Q32 34 42 40 Q48 30 58 36 Q66 32 70 40"
+        stroke="url(#cloudGrad)" stroke-width="5" stroke-linecap="round" fill="none"/>
+
+  <!-- 地平线 -->
+  <rect x="24" y="100" width="80" height="3" rx="1.5" fill="#4dabf7" opacity="0.35"/>
+</svg>

@@ -1,0 +1,243 @@
+﻿{
+    "passed":  26,
+    "avgMs":  225.1,
+    "timestamp":  "2026-12-03 01:06:00",
+    "total":  26,
+    "failed":  0,
+    "results":  [
+                    {
+                        "Name":  "项目-分页查询",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-project/project/page?pageNo=1\u0026pageSize=10",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  152,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "项目-创建",
+                        "Method":  "POST",
+                        "Path":  "/buildcloud-project/project/create",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  501,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "项目-详情(id=9005)",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-project/project/get?id=9005",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  122,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "项目-更新",
+                        "Method":  "PUT",
+                        "Path":  "/buildcloud-project/project/update",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  391,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "项目-状态流转选项",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-project/project/list-next-status?status=0",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  217,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "项目-更新状态(0→1)",
+                        "Method":  "PUT",
+                        "Path":  "/buildcloud-project/project/update-status",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  116,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "合同-分页查询",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-project/contract/page?pageNo=1\u0026pageSize=10",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  98,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "合同-付款计划",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-project/contract/payment-plan/page?pageNo=1\u0026pageSize=10",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  87,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "里程碑-分页查询",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-project/milestone/page?pageNo=1\u0026pageSize=10",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  113,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "项目成员-分页查询",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-project/member/page?pageNo=1\u0026pageSize=10",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  395,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "物料分类-列表",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-material/category/list",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  132,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "物料-分页查询",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-material/material/page?pageNo=1\u0026pageSize=10",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  94,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "供应商-分页查询",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-material/supplier/page?pageNo=1\u0026pageSize=10",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  93,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "申领-分页查询",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-material/requisition/page?pageNo=1\u0026pageSize=10",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  378,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "库存-分页查询",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-material/stock/page?pageNo=1\u0026pageSize=10",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  179,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "库存流水-分页查询",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-material/stock/stock-log/page?pageNo=1\u0026pageSize=10\u0026projectId=8001",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  89,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "申领-创建草稿",
+                        "Method":  "POST",
+                        "Path":  "/buildcloud-material/requisition/create",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  123,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "申领-详情(id=220411)",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-material/requisition/get?id=220411",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  124,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "申领-提交(V2链路)",
+                        "Method":  "POST",
+                        "Path":  "/buildcloud-material/requisition/submit?id=220411",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  505,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "报表任务-分页查询",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-report/job/page?pageNo=1\u0026pageSize=10",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  183,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "报表汇总-项目成本",
+                        "Method":  "GET",
+                        "Path":  "/buildcloud-report/summary/project-cost",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  177,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "系统-用户列表",
+                        "Method":  "GET",
+                        "Path":  "/system/user/page?pageNo=1\u0026pageSize=5",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  404,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "系统-角色列表",
+                        "Method":  "GET",
+                        "Path":  "/system/role/page?pageNo=1\u0026pageSize=5",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  92,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "系统-菜单列表",
+                        "Method":  "GET",
+                        "Path":  "/system/menu/list",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  563,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "基础设施-文件列表",
+                        "Method":  "GET",
+                        "Path":  "/infra/file/page?pageNo=1\u0026pageSize=5",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  252,
+                        "Ok":  true
+                    },
+                    {
+                        "Name":  "工作流-待办任务",
+                        "Method":  "GET",
+                        "Path":  "/bpm/task/todo-page?pageNo=1\u0026pageSize=5",
+                        "Code":  0,
+                        "Msg":  "",
+                        "Ms":  273,
+                        "Ok":  true
+                    }
+                ]
+}
