@@ -40,7 +40,7 @@ import * as ProjectApi from '@/api/project/project'
 defineOptions({ name: 'ProjectDetail' })
 
 const { params } = useRoute()
-const { goBack } = useRouter()
+const router = useRouter()
 
 const loading = ref(false)
 const detail = ref<ProjectApi.ProjectVO>()
@@ -74,7 +74,7 @@ const getDetail = async () => {
 }
 
 const handleBack = () => {
-  goBack()
+  router.back()
 }
 
 onMounted(() => {

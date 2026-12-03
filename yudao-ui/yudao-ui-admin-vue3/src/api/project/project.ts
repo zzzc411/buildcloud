@@ -14,10 +14,24 @@ export interface ProjectVO {
   projectType: number
   status: number
   contractAmount: number
-  startDate: string
-  endDate: string
-  managerId: number
+  /**
+   * 计划开始日期
+   *
+   * 【W8 端到端验证发现】后端字段名是 planStartDate，不是 startDate。
+   * 注意区分：actualStartDate 是实际开始（另行维护）。
+   */
+  planStartDate: string
+  /** 计划结束日期 */
+  planEndDate: string
+  /**
+   * 负责人用户 ID
+   *
+   * 【W8 端到端验证发现】后端字段名是 managerUserId，不是 managerId。
+   */
+  managerUserId: number
   managerName: string
+  buildUnit?: string
+  address?: string
   deptId: number
   remark: string
   createTime: string
@@ -46,7 +60,14 @@ export const getProject = async (id: number) => {
  *
  * 后端：POST /buildcloud-project/project/create
  */
-export const createProject = async (data: ProjectVO) => {
+/**
+ * 新建项目
+ *
+ * 为什么参数类型是 Partial<ProjectVO>：
+ * 新建时前端没有 id / createTime（后端生成），也不需要 managerName 等展示字段。
+ * 用 Partial 更符合实际传参，避免为了通过类型检查而塞一堆假数据。
+ */
+export const createProject = async (data: Partial<ProjectVO>) => {
   return await request.post({ url: '/buildcloud-project/project/create', data })
 }
 
@@ -55,7 +76,8 @@ export const createProject = async (data: ProjectVO) => {
  *
  * 后端：PUT /buildcloud-project/project/update
  */
-export const updateProject = async (data: ProjectVO) => {
+/** 更新项目（同上，只需改动字段） */
+export const updateProject = async (data: Partial<ProjectVO>) => {
   return await request.put({ url: '/buildcloud-project/project/update', data })
 }
 

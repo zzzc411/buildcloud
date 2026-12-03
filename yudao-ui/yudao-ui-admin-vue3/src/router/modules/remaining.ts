@@ -1,4 +1,3 @@
-import type { AppRouteRecordRaw } from '@/router/types'
 import { Layout } from '@/utils/routerHelper'
 
 /**
@@ -17,6 +16,9 @@ const remainingRouter: AppRouteRecordRaw[] = [
     path: '/redirect',
     component: Layout,
     name: 'RedirectRoot',
+    // meta 是 AppRouteRecordRaw 的必填字段（类型定义要求），
+    // 父级路由本身不显示在菜单里，但仍需给出 meta
+    meta: { hidden: true },
     children: [
       {
         path: '/redirect/:path(.*)',

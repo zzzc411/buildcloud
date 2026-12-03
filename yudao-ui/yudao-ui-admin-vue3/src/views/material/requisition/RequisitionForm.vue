@@ -140,7 +140,7 @@ const resetForm = () => {
   formRef.value?.resetFields()
 }
 
-const open = async (type: string, id?: number) => {
+const open = async (_type: string, id?: number) => {
   dialogVisible.value = true
   resetForm()
   if (id) {

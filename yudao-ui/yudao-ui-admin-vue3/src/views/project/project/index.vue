@@ -62,7 +62,7 @@
       <el-table-column label="项目名称" align="center" prop="projectName" min-width="200" />
       <el-table-column label="项目类型" align="center" prop="projectType" min-width="100">
         <template #default="scope">
-          <dict-tag :type="DICT_TYPE.PROJECT_TYPE" :value="scope.row.projectType" />
+          <dict-tag :type="DICT_TYPE.PMS_PROJECT_TYPE" :value="scope.row.projectType" />
         </template>
       </el-table-column>
       <el-table-column label="状态" align="center" prop="status" min-width="100">
@@ -118,13 +118,13 @@
 </template>
 
 <script lang="ts" setup>
-import { DICT_TYPE, getIntDictOptions } from '@/utils/dict'
+import { DICT_TYPE } from '@/utils/dict'
 import * as ProjectApi from '@/api/project/project'
 import ProjectForm from './ProjectForm.vue'
 
 defineOptions({ name: 'ProjectList' })
 
-const { currentRoute, push } = useRouter()
+const { push } = useRouter()
 const message = useMessage()
 
 const loading = ref(false)

@@ -49,7 +49,7 @@ import * as MaterialApi from '@/api/material'
 defineOptions({ name: 'RequisitionDetail' })
 
 const { params } = useRoute()
-const { goBack } = useRouter()
+const router = useRouter()
 
 const loading = ref(false)
 const detail = ref<MaterialApi.RequisitionVO>()
@@ -79,7 +79,7 @@ const getDetail = async () => {
 }
 
 const handleBack = () => {
-  goBack()
+  router.back()
 }
 
 onMounted(() => {

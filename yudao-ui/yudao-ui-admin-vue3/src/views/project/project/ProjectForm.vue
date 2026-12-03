@@ -212,7 +212,9 @@ const buildPayload = () => {
     buildUnit: d.buildUnit,
     address: d.address,
     managerUserId: d.managerUserId || userStore.getUser.id,
-    deptId: d.deptId,
+    // deptId 在新建时可能为空：用 0 占位而不是 undefined，
+    // 因为 ProjectVO 的 deptId 是必填 number。后端对 0 会按「未指定部门」处理。
+    deptId: d.deptId ?? 0,
     remark: d.remark
   }
 }
