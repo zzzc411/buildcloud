@@ -47,8 +47,10 @@ check_one() {
   local url="http://127.0.0.1:$port$path"
   local code body
   code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -X "$method" "$url" \
-    -H "Content-Type: application/json" -H "tenant-id: 1" 2>/dev/null)
+    -H "Content-Type: application/json" -H "tenant-id: 1" 2>/dev/null || echo 000)
   body=$(probe_body "$method" "$url")
+  # curl 在连接失败时为空串，统一成 000 便于判定
+  [ -z "$code" ] && code=000
 
   if [ "$how" = "gateway" ]; then
     if echo "$body" | grep -q '"code":0'; then
@@ -80,6 +82,9 @@ check_one() {
       if echo "$body" | grep -q '"code"'; then
         echo "  ✅ $name (:$port)  HTTP $code，响应体含 code"
         PASS=$((PASS + 1))
+      elif echo "$body" | grep -q '^000'; then
+        echo "  ❌ $name (:$port)  HTTP 响应码异常（$code），服务未就绪"
+        FAIL=$((FAIL + 1)); FAILED_SERVICES="$FAILED_SERVICES $name"
       elif echo "$body" | grep -q '<html'; then
         echo "  ❌ $name (:$port)  HTTP $code，返回 HTML 错误页（未就绪）"
         FAIL=$((FAIL + 1)); FAILED_SERVICES="$FAILED_SERVICES $name"

@@ -128,7 +128,10 @@ if [ "$MODE" = "rollback" ]; then
   echo "════════════════════════════════════════════════"
   cp -f "$JAR.prev" "$JAR"
   stop_service "$JAR"
-  start_service "$MODULE"
+  if ! start_service "$MODULE"; then
+    echo "❌ 回滚后服务未能就绪，请立即人工介入：tail -50 logs/${MODULE}.out.log"
+    exit 1
+  fi
   echo ""
   echo "⚠️  回滚只还原产物。服务器源码仍是 main 最新版，"
   echo "   下次正常部署会再次编译当前源码——如需彻底回退，先在本地 git revert 再部署。"
@@ -222,7 +225,12 @@ if service_is_all "$MODULE"; then
   bash "$SCRIPT_DIR/start-services.sh" --restart
 else
   stop_service "$JAR"
-  start_service "$MODULE"
+  if ! start_service "$MODULE"; then
+    echo ""
+    echo "  ❌ 服务未能就绪。日志：tail -50 logs/${MODULE}.out.log"
+    echo "     如需回滚：bash $0 ${MODULE} --rollback"
+    exit 1
+  fi
 fi
 
 START_END=$(date +%s)
@@ -231,13 +239,15 @@ echo "  重启耗时 $((START_END - START_TS)) 秒（含编译）"
 # ------------------------------------------------------------------ 5. 验证
 echo ""
 echo "[5/5] 验证（看响应体 code，不只看 HTTP 200）..."
+set +e
 bash "$SCRIPT_DIR/check-health.sh" "$MODULE"
 HEALTH_RC=$?
+set -e
 
 END_TS=$(date +%s)
 echo ""
 echo "════════════════════════════════════════════════"
-if [ $HEALTH_RC -eq 0 ]; then
+if [ "$HEALTH_RC" -eq 0 ]; then
   echo "  ✅ 部署成功  耗时 $((END_TS - START_TS)) 秒  版本 $(git rev-parse --short HEAD 2>/dev/null || echo 'n/a')"
 else
   echo "  ❌ 探活未通过  耗时 $((END_TS - START_TS)) 秒"

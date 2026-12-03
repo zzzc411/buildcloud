@@ -3,6 +3,7 @@ package com.buildcloud.ai.service.agent.tool;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.jdbc.core.JdbcTemplate;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
@@ -21,6 +22,7 @@ import java.util.Map;
  *
  * @author buildcloud
  */
+@Slf4j
 @Component
 public class ToolRegistry {
 
@@ -33,6 +35,22 @@ public class ToolRegistry {
         register(new QueryProjectTool(jdbcTemplate, objectMapper));
         register(new QueryMaterialStockTool(jdbcTemplate, objectMapper));
         register(new QueryRequisitionTool(jdbcTemplate, objectMapper));
+    }
+
+    /**
+     * 注册知识库检索工具（W8-P13）
+     *
+     * <p><b>为什么用 setter 而不是构造器参数</b>：{@code QaService} 依赖向量库、
+     * embedding、rerank 一整条链路，构造期注入会让 {@code ToolRegistry} 变成重型 bean；
+     * 且单测里 {@code ToolRegistry(null, mapper)} 也要能构造（不需要 QaService）。
+     * 用 setter 让「有 QaService 就注册这个工具，没有就跳过」。</p>
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setQaService(com.buildcloud.ai.service.qa.QaService qaService) {
+        if (qaService != null) {
+            register(new KnowledgeSearchTool(qaService, 1L));
+            log.info("[ToolRegistry][已注册知识库检索工具]");
+        }
     }
 
     public void register(Tool tool) {

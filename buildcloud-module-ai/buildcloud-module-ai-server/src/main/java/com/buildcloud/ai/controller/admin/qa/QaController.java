@@ -4,6 +4,7 @@ import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.aop.TenantIgnore;
 import com.buildcloud.ai.dal.dataobject.session.ChatSessionDO;
+import com.buildcloud.ai.controller.admin.qa.vo.AgentAskRespVO;
 import com.buildcloud.ai.controller.admin.qa.vo.ChatMessageRespVO;
 import com.buildcloud.ai.controller.admin.qa.vo.ChatSessionRespVO;
 import com.buildcloud.ai.controller.admin.qa.vo.QaAskReqVO;
@@ -73,6 +74,9 @@ public class QaController {
 
     @Resource
     private com.buildcloud.ai.service.prompt.PromptManager promptManager;
+
+    @Resource
+    private com.buildcloud.ai.service.agent.AgentLoopService agentLoopService;
 
     @PostMapping("/ask")
     @Operation(summary = "知识库问答", description = "检索知识库并生成带引用的回答（支持多轮会话）")
@@ -155,6 +159,83 @@ public class QaController {
             memoryService.cacheShortTerm(session.getId(), reqVO.getQuestion(), resp.getContent());
         } catch (Exception e) {
             log.warn("[ask][短期记忆缓存失败 sessionId={}（不影响本次回答）]", session.getId(), e);
+        }
+
+        return success(resp);
+    }
+
+    /**
+     * Agent 智能问答（W8-P13）
+     *
+     * <h3>与 {@code /ask} 的区别</h3>
+     * <table border="1">
+     *   <tr><th></th><th>{@code /ask}（纯 RAG）</th><th>{@code /agent}（Agent 循环）</th></tr>
+     *   <tr><td>能力</td><td>只查知识库</td><td>知识库 + 项目/库存/申领单查询</td></tr>
+     *   <tr><td>决策</td><td>无（总是检索）</td><td>模型自己决定调哪个工具、调几次</td></tr>
+     *   <tr><td>耗时</td><td>~600ms</td><td>1-4s（可能多轮工具调用）</td></tr>
+     *   <tr><td>token</td><td>~900</td><td>1500-3000（工具定义+多轮）</td></tr>
+     * </table>
+     *
+     * <p>保留 {@code /ask} 是因为：简单规范问答用 Agent 是浪费（每次多花 1-2k token）。
+     * 前端可按场景选择——问规范用 {@code /ask}，问业务数据用 {@code /agent}。</p>
+     */
+    @PostMapping("/agent")
+    @Operation(summary = "Agent 智能问答", description = "模型自主选择工具（知识库/项目/库存/申领单）并多轮调用")
+    public CommonResult<AgentAskRespVO> agentAsk(@Valid @RequestBody QaAskReqVO reqVO) {
+        long start = System.currentTimeMillis();
+        Long userId = resolveUserId();
+
+        // 会话处理与 /ask 一致
+        ChatSessionDO session = chatSessionService.getOrCreate(
+                reqVO.getSessionId(), userId, reqVO.getQuestion());
+
+        // 走 Agent 循环（带记忆 + 上下文压缩 + 工具调用）
+        com.buildcloud.ai.service.agent.AgentLoopService.AgentResult result =
+                agentLoopService.run(reqVO.getQuestion(), TENANT_ID, userId, session.getId());
+
+        AgentAskRespVO resp = new AgentAskRespVO();
+        resp.setContent(result.getContent());
+        resp.setSessionId(session.getId());
+        resp.setTraceId(result.getTraceId());
+        resp.setIterations(result.getIterations());
+        resp.setToolInvocations(result.getToolInvocations());
+        resp.setDegraded(result.isDegraded());
+        resp.setLatencyMs(result.getLatencyMs());
+        resp.setTotalTokens(result.totalTokens());
+        resp.setPromptVersion(result.getPromptVersion());
+
+        // 工具调用明细（前端可展示「AI 查了哪些工具」）
+        List<AgentAskRespVO.ToolCallDetail> details = new ArrayList<>();
+        if (result.getToolLogs() != null) {
+            for (com.buildcloud.ai.service.agent.AgentLoopService.ToolInvocationLog log : result.getToolLogs()) {
+                AgentAskRespVO.ToolCallDetail d = new AgentAskRespVO.ToolCallDetail();
+                d.setToolName(log.getName());
+                d.setArguments(log.getArguments());
+                d.setResult(abbreviate(log.getResult(), 200));
+                d.setElapsedMs(log.getElapsedMs());
+                details.add(d);
+            }
+        }
+        resp.setToolCalls(details);
+
+        if (result.getCompressInfo() != null) {
+            resp.setCompressLevel(result.getCompressInfo().getLevel());
+        }
+
+        log.info("[agentAsk][完成 traceId={} 迭代={} 工具={} 耗时={}ms tokens={}]",
+                result.getTraceId(), result.getIterations(), result.getToolInvocations(),
+                result.getLatencyMs(), result.totalTokens());
+
+        // 落库
+        try {
+            List<Long> refIds = new ArrayList<>();
+            chatSessionService.saveQaTurn(session.getId(), reqVO.getQuestion(), result.getContent(),
+                    refIds, null, result.isDegraded(), null,
+                    result.getPromptTokens(), result.getCompletionTokens(),
+                    (int) (System.currentTimeMillis() - start),
+                    "agent-loop", resolvePromptVersion());
+        } catch (Exception e) {
+            log.error("[agentAsk][落库失败 sessionId={}]", session.getId(), e);
         }
 
         return success(resp);
@@ -294,6 +375,13 @@ public class QaController {
         } catch (Exception e) {
             return "unknown";
         }
+    }
+
+    private static String abbreviate(String s, int max) {
+        if (s == null) {
+            return "";
+        }
+        return s.length() <= max ? s : s.substring(0, max) + "...";
     }
 
     private static String abbreviate(String s) {
