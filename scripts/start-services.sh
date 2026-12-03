@@ -28,8 +28,18 @@ BASE_DIR=$(pwd)
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 JAVA=$JAVA_HOME/bin/java
 
+# 中间件凭据：docker/.env 里的变量必须导出给 Java 子进程。
+#
+# 踩坑记录（2026-12-04）：这里原先只写 `source docker/.env`，没有 `set -a`。
+# source 只把变量放进当前 shell，不导出到子进程环境，于是 Java 进程里
+# ${MYSQL_PASSWORD} 解析为空串，bpm 启动直接报：
+#   java.sql.SQLException: Access denied for user 'yudao'@'172.18.0.1' (using password: YES)
+# 表现为「端口 120s 未就绪」，但日志里看不出是密码问题。
+# set -a 让 source 期间定义的所有变量自动 export。
 # shellcheck disable=SC1091
+set -a
 source docker/.env
+set +a
 
 mkdir -p logs
 
