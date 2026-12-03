@@ -291,3 +291,9 @@
 | 日期 | 内容 |
 | --- | --- |
 | 2026-12-03 | 计划创建。核实现状：手写 OkHttp 非 Spring AI；会话表已建但无代码；无 Redis 会话缓存；百炼支持 tools 协议 |
+| 2026-12-03 | **P1 完成**：3 个只读工具 + ToolRegistry + AgentLoopService（3 边界 + 兜底 + traceId）+ chatWithTools 协议。6 例单测 + 真实模型验证「问时间→调工具→答对」通过 |
+| 2026-12-03 | **P2 完成**：ChatSession/ChatMessage DO+Mapper+Service，ask 接入会话（saveQaTurn 单事务），新增会话列表/历史消息接口。端到端 4 条消息落库验证通过 |
+| 2026-12-03 | **P3 完成**：三层记忆（短期 Redis TTL30min / 长期 MySQL / 会话上下文）；规则+LLM 双通道打分（边界外不调 LLM 省钱）；冲突覆盖 version+1；重要性淘汰。8 例单测 |
+| 2026-12-04 | **P4 完成**：上下文压缩三级降级（L0不压 / L1 LLM摘要 / L2 硬裁剪 / L3 截断超长）。7 例单测 |
+| 2026-12-04 | **P5 完成**：PromptManager 提示词文件外置（v1 + 兜底 + 缓存）；AgentEvalCaseSet 12 例四层；AgentEvalRunner 算工具准确率/误用率/降级率；prompt_version 落库归因。15 例单测 |
+| 2026-12-04 | **基线评测实测**：初版 75% → 优化 query_material_stock 工具描述（明确「有项目ID就直接调」）后 **91.67%**；误用率 0%、降级率 0%。报告见 docs/testing/agent-baseline-eval.md |
