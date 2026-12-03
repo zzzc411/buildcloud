@@ -1,17 +1,25 @@
 package com.buildcloud.ai.controller.admin.qa;
 
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.aop.TenantIgnore;
+import com.buildcloud.ai.dal.dataobject.session.ChatSessionDO;
+import com.buildcloud.ai.controller.admin.qa.vo.ChatMessageRespVO;
+import com.buildcloud.ai.controller.admin.qa.vo.ChatSessionRespVO;
 import com.buildcloud.ai.controller.admin.qa.vo.QaAskReqVO;
 import com.buildcloud.ai.controller.admin.qa.vo.QaAskRespVO;
 import com.buildcloud.ai.service.qa.QaAnswer;
 import com.buildcloud.ai.service.qa.QaService;
+import com.buildcloud.ai.service.session.ChatSessionService;
 import com.buildcloud.ai.service.retrieval.HybridRetriever;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -57,10 +65,19 @@ public class QaController {
     @Resource
     private QaService qaService;
 
+    @Resource
+    private ChatSessionService chatSessionService;
+
     @PostMapping("/ask")
-    @Operation(summary = "知识库问答", description = "检索知识库并生成带引用的回答")
+    @Operation(summary = "知识库问答", description = "检索知识库并生成带引用的回答（支持多轮会话）")
     public CommonResult<QaAskRespVO> ask(@Valid @RequestBody QaAskReqVO reqVO) {
         long start = System.currentTimeMillis();
+
+        // ---------- 会话：有 sessionId 就续聊，没有则新建 ----------
+        // 用户编号：基座从登录态取；这里用 SecurityFrameworkUtils，取不到时回退 0（演示环境）
+        Long userId = resolveUserId();
+        ChatSessionDO session = chatSessionService.getOrCreate(
+                reqVO.getSessionId(), userId, reqVO.getQuestion());
 
         QaAnswer answer = qaService.answer(reqVO.getQuestion(), TENANT_ID, reqVO.getDocIds());
 
@@ -71,9 +88,11 @@ public class QaController {
         resp.setLatencyMs(System.currentTimeMillis() - start);
         resp.setTotalTokens(answer.totalTokens());
         resp.setModel(answer.getModel());
+        resp.setSessionId(session.getId());
 
         // ---------- 引用 ----------
         List<QaAskRespVO.Reference> refs = new ArrayList<>();
+        List<Long> refChunkIds = new ArrayList<>();
         if (answer.getReferences() != null) {
             for (QaAnswer.Reference r : answer.getReferences()) {
                 QaAskRespVO.Reference vo = new QaAskRespVO.Reference();
@@ -84,6 +103,9 @@ public class QaController {
                 vo.setScore(r.getScore());
                 vo.setSnippet(r.getSnippet());
                 refs.add(vo);
+                if (r.getChunkId() != null) {
+                    refChunkIds.add(r.getChunkId());
+                }
             }
         }
         resp.setReferences(refs);
@@ -106,7 +128,103 @@ public class QaController {
         log.info("[ask][问答完成 question={} rejected={} refs={} elapsed={}ms tokens={}]",
                 abbreviate(reqVO.getQuestion()), resp.getRejected(),
                 refs.size(), resp.getLatencyMs(), resp.getTotalTokens());
+
+        // ---------- 落库：一轮问答（同一事务，避免孤儿消息） ----------
+        // 为什么放在最后：问答本身失败不该留下半截脏数据；但落库失败也不该吞掉已生成的回答，
+        // 所以单独 try-catch，只记日志不影响返回。
+        try {
+            chatSessionService.saveQaTurn(session.getId(), reqVO.getQuestion(), resp.getContent(),
+                    refChunkIds,
+                    answer.getRetrieval() == null ? null : answer.getRetrieval().getTopScore(),
+                    Boolean.TRUE.equals(resp.getRejected()), resp.getRejectReason(),
+                    answer.getPromptTokens(), answer.getCompletionTokens(),
+                    resp.getLatencyMs() == null ? 0 : resp.getLatencyMs().intValue(),
+                    resp.getModel());
+        } catch (Exception e) {
+            log.error("[ask][会话落库失败 sessionId={}（不影响本次回答）]", session.getId(), e);
+        }
+
         return success(resp);
+    }
+
+    /**
+     * 取当前登录用户编号
+     *
+     * <p>用基座的 SecurityFrameworkUtils 取登录态；取不到（如内部调用/未鉴权路径）回退 0，
+     * 保证演示环境下会话功能不因缺登录态而失败。</p>
+     */
+    private Long resolveUserId() {
+        try {
+            Long userId = SecurityFrameworkUtils.getLoginUserId();
+            return userId == null ? 0L : userId;
+        } catch (Exception e) {
+            log.debug("[resolveUserId][取不到登录用户，回退 0]");
+            return 0L;
+        }
+    }
+
+    /**
+     * 当前用户的会话列表
+     *
+     * <p>前端左侧会话栏用。只返回摘要，不含消息正文（避免一次拉太多）。</p>
+     */
+    @GetMapping("/session/list")
+    @Operation(summary = "我的会话列表")
+    public CommonResult<List<ChatSessionRespVO>> listSessions(
+            @RequestParam(value = "limit", defaultValue = "20") Integer limit) {
+        Long userId = resolveUserId();
+        List<ChatSessionDO> sessions = chatSessionService.listUserSessions(userId, Math.min(limit, 100));
+
+        List<ChatSessionRespVO> result = new ArrayList<>();
+        for (ChatSessionDO s : sessions) {
+            ChatSessionRespVO vo = new ChatSessionRespVO();
+            vo.setId(s.getId());
+            vo.setSessionNo(s.getSessionNo());
+            vo.setTitle(s.getTitle());
+            vo.setMessageCount(s.getMessageCount());
+            vo.setTotalTokens(s.getTotalTokens());
+            vo.setCreateTime(s.getCreateTime());
+            result.add(vo);
+        }
+        return success(result);
+    }
+
+    /**
+     * 查某会话的历史消息
+     *
+     * <p>切换会话时前端拉取。默认取最近 50 条（窗口记忆口径）。</p>
+     *
+     * <p><b>GET 必须只读</b>：会话不存在或不属于当前用户时返回空列表，
+     * 不因为「查一下」就建会话（否则会产生大量垃圾会话，也可被用来刷写库）。</p>
+     */
+    @GetMapping("/session/messages")
+    @Operation(summary = "会话历史消息")
+    public CommonResult<List<ChatMessageRespVO>> listMessages(
+            @RequestParam("sessionId") Long sessionId,
+            @RequestParam(value = "limit", defaultValue = "50") Integer limit) {
+        Long userId = resolveUserId();
+        // 只读查询：不属于自己就返回空，不抛异常也不建会话
+        ChatSessionDO session = chatSessionService.getIfOwned(sessionId, userId);
+        if (session == null) {
+            log.warn("[listMessages][会话不存在或无权访问 sessionId={} userId={}]", sessionId, userId);
+            return success(java.util.Collections.emptyList());
+        }
+        List<com.buildcloud.ai.dal.dataobject.session.ChatMessageDO> msgs =
+                chatSessionService.getRecentMessages(session.getId(), Math.min(limit, 200));
+
+        List<ChatMessageRespVO> result = new ArrayList<>();
+        for (com.buildcloud.ai.dal.dataobject.session.ChatMessageDO m : msgs) {
+            ChatMessageRespVO vo = new ChatMessageRespVO();
+            vo.setId(m.getId());
+            vo.setRole(m.getRole());
+            vo.setContent(m.getContent());
+            vo.setRejected(m.getRejected());
+            vo.setRejectReason(m.getRejectReason());
+            vo.setLatencyMs(m.getLatencyMs());
+            vo.setCreateTime(m.getCreateTime());
+            result.add(vo);
+        }
+        return success(result);
     }
 
     private static String abbreviate(String s) {

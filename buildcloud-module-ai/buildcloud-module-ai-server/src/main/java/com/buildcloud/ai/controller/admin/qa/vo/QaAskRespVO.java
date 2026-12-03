@@ -22,6 +22,9 @@ import java.util.List;
 @Data
 public class QaAskRespVO {
 
+    @Schema(description = "会话编号（多轮对话用，后续提问带上它）", example = "1")
+    private Long sessionId;
+
     @Schema(description = "回答正文（含 [1][2] 形式的引用编号）", example = "混凝土浇筑后应在 12 小时内开始养护 [1]。")
     private String content;
 
