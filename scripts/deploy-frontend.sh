@@ -67,9 +67,12 @@ cd "$REPO" || die "仓库不存在：$REPO"
 # ---------------------------------------------------------------- 1. 拉代码
 if [ "$DO_PULL" = 1 ]; then
   step "1/6 拉取最新 main（云端只拉不推）"
-  if [ -n "$(git status --porcelain -- ':!frontend-dist' | head -1)" ]; then
-    warn "工作区存在未提交改动，跳过 pull 以免覆盖"
-    git status --short | head -5
+  # 只把「内容层面」的改动视为脏：排除 frontend-dist（部署产物）与权限位变化
+  # （仓库统一 100644，云端 chmod +x 造成的 mode 差异不应阻塞拉取）
+  DIRTY=$(git -c core.fileMode=false status --porcelain -- ':!frontend-dist' | head -1 || true)
+  if [ -n "$DIRTY" ]; then
+    warn "工作区存在未提交内容改动，跳过 pull 以免覆盖"
+    git -c core.fileMode=false status --short | head -5
   else
     git pull --ff-only 2>&1 | tail -3
     ok "HEAD $(git rev-parse --short HEAD) $(git log -1 --format='%s' | cut -c1-40)"
