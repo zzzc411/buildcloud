@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0（2026-12-03） |
-| 服务器 | 腾讯云轻量 4核8G / Ubuntu 22.04 / `43.139.148.109` |
+| 服务器 | 腾讯云轻量 4核8G / Ubuntu 22.04 / `<cloud-host>` |
 | 适用 | 日常开发、服务开关、内存调优、安全加固 |
 
 ---
@@ -270,7 +270,7 @@ ss -tln | grep 48082
 # → LISTEN *:48082    ✅
 
 # 确认公网访问不到（从本地测）
-curl -m 3 http://43.139.148.109:48082/
+curl -m 3 http://<cloud-host>:48082/
 # → 超时（云防火墙拦截）    ✅
 ```
 
@@ -303,7 +303,7 @@ ss -tln | grep -E ":(80|4808[0-9]) "
 
 1. 本地 VS Code 安装插件 **Remote - SSH**
 2. `Ctrl+Shift+P` → `Remote-SSH: Connect to Host`
-3. 输入 `ubuntu@43.139.148.109`
+3. 输入 `<user>@<cloud-host>`
 4. 打开 `/home/ubuntu/buildcloud`
 
 **效果**：文件直接在服务器上编辑，终端在服务器上执行，VS Code 本体只占本地约 500MB。
@@ -325,10 +325,11 @@ source docker/.env
 export MYSQL_HOST=127.0.0.1 MYSQL_PORT=13306 MYSQL_USER=yudao
 export MYSQL_PASSWORD="$MYSQL_PASSWORD" MYSQL_DATABASE=ruoyi-vue-pro
 export REDIS_HOST=127.0.0.1 REDIS_PORT=16379 REDIS_PASSWORD="$REDIS_PASSWORD"
+# ⚠️ 不要加 --server.address=127.0.0.1（见 §4.2：会导致 Nacos 注册内网 IP 与本机监听不匹配）
 nohup java -Xms256m -Xmx448m -XX:+UseG1GC \
   -XX:MaxMetaspaceSize=192m -Xss512k -XX:MaxDirectMemorySize=128m \
   -jar buildcloud-module-material/buildcloud-module-material-server/target/*.jar \
-  --spring.profiles.active=local --server.address=127.0.0.1 \
+  --spring.profiles.active=local \
   > logs/material.out.log 2>&1 &
 
 # 4. 验证
@@ -368,7 +369,7 @@ location /code/ {
 }
 ```
 
-浏览器打开 `http://43.139.148.109/code/`
+浏览器打开 `http://<cloud-host>/code/`
 
 ### 5.4 方案对比
 
@@ -387,7 +388,7 @@ location /code/ {
 | 改动 | 命令 | 耗时 |
 | --- | --- | --- |
 | **Java 代码** | `mvn -pl <module> -am package` + 重启该服务 | 3-4 min |
-| 前端代码 | 本地 `pnpm build:prod` + `scp dist` | 2-3 min |
+| 前端代码 | 服务器 `pnpm build:prod`（Node 已装），或本地构建后 `scp dist` | 2-3 min |
 | SQL | `docker exec -i bc-mysql mysql ... < xxx.sql` | 10 s |
 | pom.xml 加依赖 | 全量 `mvn clean package` | 12-15 min |
 
@@ -407,7 +408,7 @@ cd D:\project\buildcloud\yudao-ui\yudao-ui-admin-vue3
 pnpm build:prod
 
 # 上传
-scp -r dist-prod/* ubuntu@43.139.148.109:~/buildcloud/frontend-dist/
+scp -r dist-prod/* <user>@<cloud-host>:~/buildcloud/frontend-dist/
 
 # 无需重启（Nginx 直接读文件）
 ```
@@ -454,16 +455,40 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1/
 
 ---
 
-## 8. 当前状态快照（2026-12-03 09:20）
+## 8. 当前状态快照（2026-12-03 09:52 实测）
 
 | 项 | 值 |
 | --- | --- |
-| 运行服务 | 4 个（gateway / system / project / material） |
+| 运行服务 | **3 个**（gateway / system / material） |
+| **未运行** | **project（48084）** —— 经 Nginx 访问 `/admin-api/buildcloud-project/**` 返回 `503 Unable to find instance for buildcloud-project-server` |
+| 监听端口 | 80、48080、48081、48085 |
 | 中间件 | 8/8 健康 |
-| 可用内存 | **2304 MB** |
-| 已用内存 | 5136 MB |
-| Swap 使用 | 416 MB / 4096 MB |
-| 磁盘 | 96 GB 可用 / 118 GB |
+| 可用内存 | **2444 MB** |
+| 已用内存 | 4982 MB |
+| Swap 使用 | 396 MB / 4095 MB |
+| 磁盘 | 95 GB 可用 / 118 GB（17%） |
+
+### 8.1 云端开发环境（2026-12-03 补齐）
+
+| 项 | 版本 / 状态 |
+| --- | --- |
+| Node.js | v24.14.0（`/usr/local/lib/nodejs/node-v24.14.0-linux-x64`，软链至 `/usr/local/bin`） |
+| npm | 11.9.0 |
+| pnpm | 10.34.9（`npm i -g pnpm@10 --prefix /usr/local`） |
+| JDK | 17.0.21.1 Temurin |
+| Maven | 3.6.3（偏旧，建议升 3.9.x） |
+
+### 8.2 代码纳管
+
+`~/buildcloud` 已于 2026-12-03 纳入 git 管理（此前**非** git 仓库，改动无法追溯）：
+
+| 项 | 值 |
+| --- | --- |
+| 基线提交 | `4e8c127 chore: 服务器代码纳管基线` |
+| 纳入文件 | 3185 个（源码约 35 MB），`.git` 占 22 MB |
+| 已排除 | `target/`(1.8G)、`logs/`(84M)、`frontend-dist/`(11M)、`docker/.env`、`**/application-local.yaml` |
+
+> 云端改动后务必在本机 `git pull` 同步；仓库尚未配置远端（remote），如需跨机同步请补 `git remote add origin <url>`。
 
 ---
 
@@ -472,3 +497,4 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1/
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
 | v1.0 | 2026-12-03 | 首版：服务定位、JVM 调优（可用内存 582MB→2304MB）、安全加固（非 gateway 只监听本机）、云端开发方案对比 |
+| v1.1 | 2026-12-03 | 实测校正：§5.2 删除自相矛盾的 `--server.address=127.0.0.1`；§8 快照改为实测 3 服务（project 未运行）；新增 §8.1 云端开发环境（Node 24.14.0 / pnpm 10.34.9）、§8.2 代码纳管记录 |
