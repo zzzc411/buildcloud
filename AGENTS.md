@@ -87,7 +87,7 @@
 1. **由智能体执行，不交给用户手敲**。用户只负责「看效果验证」，构建、发布、回归由主控在云端一条命令完成：
 
    ```bash
-   bash ~/buildcloud/scripts/deploy-frontend.sh
+   ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/deploy-frontend.sh"
    ```
 
 2. **禁止绕过脚本手工拼命令**。脚本已覆盖：拉代码 → 依赖检查 → 构建 → 产物自检 → 备份 → 发布 → 端到端回归。手工执行容易漏掉备份或回归，把坏产物直接留在线上；
@@ -100,6 +100,52 @@
    - 回归结果（首页 / 主入口 JS / 登录接口 / SPA fallback 四项的 HTTP 状态）
 
 5. **`.gitignore` 不得出现裸目录规则误伤源码目录**。已实证踩坑：裸 `build/` 导致前端 `build/vite/*.ts` 从未入库，本地能构建、云端 clone 后 `Module not found`。规则改动后用 `git check-ignore -v <关键文件>` 复核（同 R-7 的 `data/` 事故）。
+
+### 5.2 云端开发标准流程（前后端通用）
+
+> 面向所有协作者：以下流程是**唯一允许**的云端变更路径，跳过任一步都算违规。
+
+**前端（改 UI / 页面 / 样式 / 文案）**
+
+```bash
+# ① 本地改完，先自检（类型错误不能带病上线）
+cd yudao-ui/yudao-ui-admin-vue3 && pnpm ts:check
+
+# ② 提交并推送
+git add <改动文件> && git commit -m "feat(ui): ..." && git push origin main
+
+# ③ 告诉主控「前端改完了」→ 主控执行：
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/deploy-frontend.sh"
+
+# ④ 用户浏览器访问 http://<cloud-host>/ 验证
+```
+
+**后端（改 Java / SQL / 配置）**
+
+```bash
+# ① 本地编译 + 单测通过（R-5）后提交推送
+git add <改动文件> && git commit -m "feat(xxx): ..." && git push origin main
+
+# ② 主控在云端增量编译并重启对应服务（约 3-4 分钟）
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material"
+
+# ③ 回归：curl 关键接口 code=0
+```
+
+**关键认知（务必理解，否则会做无效劳动）：**
+
+| 认知 | 说明 |
+| --- | --- |
+| **push 不等于生效** | push 只更新 git。线上跑的是**构建产物**，必须再执行一次部署脚本才生效 |
+| **云端不自动拉代码** | 云端只在部署脚本执行时 `git pull`，平时不会自己同步 |
+| **产物不进 git** | `frontend-dist/` 与 `target/*.jar` 都是产物，改了源码不重新构建，线上不会有任何变化 |
+| **一次构建只对应一个 commit** | 部署脚本输出里的版本号就是当前线上运行的那一版，出现问题时先看这个号 |
+
+**并发改动保护：**
+
+- 部署脚本检测到**工作区有未提交内容改动**时会跳过 `git pull`，用当前工作区代码构建（避免覆盖他人调试中的改动），并打印被跳过的文件；
+- 因此**线上版本可能不等于 `origin/main`**。出现「明明 push 了却没生效」时，先跑 `git -c core.fileMode=false status --short` 看云端是否有脏文件；
+- 多人同时改前端时，每次部署前由主控确认云端工作区干净（`frontend-dist/` 与 `logs/` 除外）。
 
 **云端环境基线**（详见 [docs/ops/cloud-devops-guide.md](docs/ops/cloud-devops-guide.md)）：
 
