@@ -1,10 +1,15 @@
 # ---- 构建产物 ----
 target/
-build/
 out/
 *.class
 *.jar
 *.war
+
+# 构建产物目录：只忽略各模块输出目录，不能裸写 build/——
+# 前端工程 yudao-ui-admin-vue3/build/ 是 Vite 构建配置的源码目录
+# （build/vite/*.ts），裸规则会让云端 clone 后无法构建（R-7 同类误伤）。
+/build/
+**/dist-performance/
 
 # ---- 前端 ----
 node_modules/
