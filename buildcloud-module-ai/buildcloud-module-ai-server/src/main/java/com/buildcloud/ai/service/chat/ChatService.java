@@ -44,6 +44,19 @@ public interface ChatService {
     void streamChat(List<ChatMessage> messages, DeltaConsumer onDelta, CompleteConsumer onComplete);
 
     /**
+     * 带工具的非流式对话（Agent 用）
+     *
+     * <p>与 {@link #chat} 的区别：请求会携带 {@code tools} 定义，响应能拿到模型的
+     * {@code tool_calls}（模型决定调用哪个工具 + 传什么参数）。执行逻辑由 Agent 循环层负责，
+     * 这里只负责「把工具定义发过去、把 tool_calls 拿回来」。</p>
+     *
+     * @param messages 消息列表（含历史）
+     * @param tools    工具定义（JSON 字符串列表，每项是 tools[].function 的 JSON）
+     * @return 响应（content 可能为空，此时 toolCalls 非空）
+     */
+    ToolChatResponse chatWithTools(List<ChatMessage> messages, List<String> tools);
+
+    /**
      * 当前模型名（写入消息表，便于换模型后对比质量）
      */
     String modelName();
@@ -70,9 +83,20 @@ public interface ChatService {
     @lombok.Data
     @lombok.AllArgsConstructor
     class ChatMessage {
-        /** 角色：system / user / assistant */
+        /** 角色：system / user / assistant / tool */
         private String role;
         private String content;
+        /** tool 角色专用：对应 assistant 里 tool_calls 的 id */
+        private String toolCallId;
+        /** tool 角色专用：工具名 */
+        private String name;
+        /** assistant 角色专用：该消息发起的工具调用（回传历史时必须带上，否则模型失忆） */
+        private List<ToolCall> toolCalls;
+
+        public ChatMessage(String role, String content) {
+            this.role = role;
+            this.content = content;
+        }
 
         public static ChatMessage system(String content) {
             return new ChatMessage("system", content);
@@ -84,6 +108,32 @@ public interface ChatService {
 
         public static ChatMessage assistant(String content) {
             return new ChatMessage("assistant", content);
+        }
+
+        /**
+         * assistant 消息 + 工具调用（回传历史用）
+         *
+         * <p>OpenAI 协议：模型发起 tool_calls 后，历史里这条 assistant 消息必须原样
+         * 带着 tool_calls 数组，否则下一轮模型不知道「我上次调用过什么」。</p>
+         */
+        public static ChatMessage assistantWithToolCalls(String content, List<ToolCall> toolCalls) {
+            ChatMessage m = new ChatMessage("assistant", content);
+            m.setToolCalls(toolCalls);
+            return m;
+        }
+
+        /**
+         * 工具结果消息（回传给模型，OpenAI 协议 role=tool）
+         *
+         * @param toolCallId 对应 assistant 消息里 tool_calls[].id
+         * @param name       工具名
+         * @param content    工具返回结果
+         */
+        public static ChatMessage tool(String toolCallId, String name, String content) {
+            ChatMessage m = new ChatMessage("tool", content);
+            m.setToolCallId(toolCallId);
+            m.setName(name);
+            return m;
         }
 
         public String getRole() {
@@ -115,5 +165,53 @@ public interface ChatService {
             return (promptTokens == null ? 0 : promptTokens)
                     + (completionTokens == null ? 0 : completionTokens);
         }
+    }
+
+    /**
+     * 带工具的对话响应（Agent 用）
+     *
+     * <p>模型的响应有两种形态：</p>
+     * <ul>
+     *   <li><b>最终回答</b>：{@code content} 非空，{@code toolCalls} 为空——循环结束；</li>
+     *   <li><b>工具调用请求</b>：{@code content} 为空，{@code toolCalls} 非空——Agent 循环层
+     *       需执行工具并把结果回传给模型。</li>
+     * </ul>
+     */
+    @lombok.Data
+    class ToolChatResponse {
+        /** 回复文本（可能是空的，当模型决定调用工具时） */
+        private String content;
+        /** 模型请求的工具调用列表（可能为空） */
+        private List<ToolCall> toolCalls;
+        /** 提示词 token 数 */
+        private Integer promptTokens;
+        /** 生成 token 数 */
+        private Integer completionTokens;
+        /** 端到端耗时 */
+        private Long latencyMs;
+        /** 模型名 */
+        private String model;
+
+        public boolean hasToolCalls() {
+            return toolCalls != null && !toolCalls.isEmpty();
+        }
+
+        public int totalTokens() {
+            return (promptTokens == null ? 0 : promptTokens)
+                    + (completionTokens == null ? 0 : completionTokens);
+        }
+    }
+
+    /**
+     * 模型发起的一个工具调用
+     */
+    @lombok.Data
+    class ToolCall {
+        /** 工具调用 id（回传给模型时要原样带上） */
+        private String id;
+        /** 工具名 */
+        private String name;
+        /** 参数 JSON 字符串（模型生成的，需解析） */
+        private String arguments;
     }
 }

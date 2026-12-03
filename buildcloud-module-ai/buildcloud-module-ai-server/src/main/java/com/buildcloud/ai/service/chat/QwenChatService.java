@@ -214,6 +214,28 @@ public class QwenChatService implements ChatService {
             ObjectNode node = array.addObject();
             node.put("role", m.getRole());
             node.put("content", m.getContent());
+            // tool 角色必须带 tool_call_id（OpenAI 协议要求，否则模型报错）
+            if ("tool".equals(m.getRole())) {
+                if (m.getToolCallId() != null) {
+                    node.put("tool_call_id", m.getToolCallId());
+                }
+                if (m.getName() != null) {
+                    node.put("name", m.getName());
+                }
+            }
+            // assistant 消息若带 tool_calls，必须序列化回去（否则模型失忆）
+            if ("assistant".equals(m.getRole()) && m.getToolCalls() != null
+                    && !m.getToolCalls().isEmpty()) {
+                ArrayNode calls = node.putArray("tool_calls");
+                for (ToolCall tc : m.getToolCalls()) {
+                    ObjectNode call = calls.addObject();
+                    call.put("id", tc.getId());
+                    call.put("type", "function");
+                    ObjectNode fn = call.putObject("function");
+                    fn.put("name", tc.getName());
+                    fn.put("arguments", tc.getArguments());
+                }
+            }
         }
         if (properties.getTemperature() != null) {
             payload.put("temperature", properties.getTemperature());
@@ -272,5 +294,84 @@ public class QwenChatService implements ChatService {
     @Override
     public String modelName() {
         return properties.getModel();
+    }
+
+    /**
+     * 带工具的非流式对话
+     *
+     * <p>在现有 {@link #chat} 基础上，请求体加 {@code tools} 字段，响应解析 {@code tool_calls}。
+     * 复用了同一套 OkHttp + 错误处理，只多了 tools 的组装与 tool_calls 的解析。</p>
+     */
+    @Override
+    public ToolChatResponse chatWithTools(List<ChatMessage> messages, List<String> tools) {
+        requireApiKey();
+        String url = trimTrailingSlash(properties.getBaseUrl()) + "/chat/completions";
+        ObjectNode payload = buildPayload(messages, false);
+
+        // 追加 tools 定义（OpenAI function calling 协议）
+        if (tools != null && !tools.isEmpty()) {
+            ArrayNode toolsArray = payload.putArray("tools");
+            for (String toolJson : tools) {
+                JsonNode toolNode;
+                try {
+                    toolNode = objectMapper.readTree(toolJson);
+                } catch (Exception e) {
+                    throw new IllegalStateException("工具定义 JSON 非法: " + toolJson, e);
+                }
+                toolsArray.add(toolNode);
+            }
+        }
+
+        Request request = new Request.Builder()
+                .url(url)
+                .addHeader("Authorization", "Bearer " + properties.getApiKey())
+                .addHeader("Content-Type", "application/json")
+                .post(RequestBody.create(payload.toString(), JSON))
+                .build();
+
+        long start = System.currentTimeMillis();
+        try (Response response = httpClient.newCall(request).execute()) {
+            String body = response.body() == null ? "" : response.body().string();
+            if (!response.isSuccessful()) {
+                throw new IllegalStateException("chat 调用失败 http=" + response.code()
+                        + " body=" + truncate(body, 800));
+            }
+            JsonNode root = objectMapper.readTree(body);
+            JsonNode choices = root.get("choices");
+            if (choices == null || !choices.isArray() || choices.isEmpty()) {
+                throw new IllegalStateException("chat 响应缺少 choices: " + truncate(body, 500));
+            }
+            JsonNode message = choices.get(0).path("message");
+
+            ToolChatResponse result = new ToolChatResponse();
+            result.setContent(message.path("content").asText(""));
+
+            // 解析 tool_calls
+            JsonNode toolCallsNode = message.path("tool_calls");
+            if (toolCallsNode != null && toolCallsNode.isArray() && toolCallsNode.size() > 0) {
+                List<ToolCall> toolCalls = new java.util.ArrayList<>();
+                for (JsonNode tc : toolCallsNode) {
+                    ToolCall call = new ToolCall();
+                    call.setId(tc.path("id").asText(""));
+                    call.setName(tc.path("function").path("name").asText(""));
+                    call.setArguments(tc.path("function").path("arguments").asText(""));
+                    toolCalls.add(call);
+                }
+                result.setToolCalls(toolCalls);
+            }
+
+            result.setPromptTokens(root.path("usage").path("prompt_tokens").asInt(0));
+            result.setCompletionTokens(root.path("usage").path("completion_tokens").asInt(0));
+            result.setLatencyMs(System.currentTimeMillis() - start);
+            result.setModel(root.path("model").asText(properties.getModel()));
+
+            log.info("[chatWithTools][完成] model={} tools={} toolCalls={} prompt={} completion={}",
+                    result.getModel(), tools == null ? 0 : tools.size(),
+                    result.getToolCalls() == null ? 0 : result.getToolCalls().size(),
+                    result.getPromptTokens(), result.getCompletionTokens());
+            return result;
+        } catch (IOException e) {
+            throw new IllegalStateException("chat 网络异常: " + e.getMessage(), e);
+        }
     }
 }

@@ -180,4 +180,24 @@ public class MockChatService implements ChatService {
     public String modelName() {
         return "mock-chat";
     }
+
+    /**
+     * 带工具的对话（mock 版）
+     *
+     * <p>mock 不做真实的工具调用决策——它直接返回普通回答，不发起 tool_calls。
+     * 这是为了让 Agent 循环的「无工具」路径能被本地管道测试覆盖；
+     * 「有工具」路径必须用真实模型验证（见 AgentLoopService 的集成测试）。</p>
+     */
+    @Override
+    public ToolChatResponse chatWithTools(List<ChatMessage> messages, List<String> tools) {
+        ChatResponse plain = chat(messages);
+        ToolChatResponse result = new ToolChatResponse();
+        result.setContent(plain.getContent());
+        result.setToolCalls(java.util.Collections.emptyList());
+        result.setPromptTokens(plain.getPromptTokens());
+        result.setCompletionTokens(plain.getCompletionTokens());
+        result.setLatencyMs(plain.getLatencyMs());
+        result.setModel(plain.getModel());
+        return result;
+    }
 }
