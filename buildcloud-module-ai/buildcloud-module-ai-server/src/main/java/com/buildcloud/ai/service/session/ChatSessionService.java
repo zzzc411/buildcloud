@@ -131,10 +131,10 @@ public class ChatSessionService {
     public void saveQaTurn(Long sessionId, String question, String answer,
                            List<Long> refChunkIds, Double topScore, Boolean rejected,
                            String rejectReason, Integer promptTokens, Integer completionTokens,
-                           Integer latencyMs, String llmModel) {
-        saveMessage(sessionId, "user", question, null, null, false, null, 0, 0, 0, null);
+                           Integer latencyMs, String llmModel, String promptVersion) {
+        saveMessage(sessionId, "user", question, null, null, false, null, 0, 0, 0, null, promptVersion);
         saveMessage(sessionId, "assistant", answer, refChunkIds, topScore,
-                rejected, rejectReason, promptTokens, completionTokens, latencyMs, llmModel);
+                rejected, rejectReason, promptTokens, completionTokens, latencyMs, llmModel, promptVersion);
     }
 
     /**
@@ -157,7 +157,8 @@ public class ChatSessionService {
     public ChatMessageDO saveMessage(Long sessionId, String role, String content,
                                      List<Long> refChunkIds, Double topScore, Boolean rejected,
                                      String rejectReason, Integer promptTokens,
-                                     Integer completionTokens, Integer latencyMs, String llmModel) {
+                                     Integer completionTokens, Integer latencyMs, String llmModel,
+                                     String promptVersion) {
         ChatMessageDO msg = ChatMessageDO.builder()
                 .sessionId(sessionId)
                 .role(role)
@@ -170,6 +171,7 @@ public class ChatSessionService {
                 .completionTokens(completionTokens == null ? 0 : completionTokens)
                 .latencyMs(latencyMs == null ? 0 : latencyMs)
                 .llmModel(truncate(llmModel, 64))
+                .promptVersion(truncate(promptVersion, 16))
                 .build();
         messageMapper.insert(msg);
 

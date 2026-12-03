@@ -74,4 +74,7 @@ public class ChatMessageDO extends TenantBaseDO {
 
     /** 本次使用的 chat 模型 */
     private String llmModel;
+
+    /** 产生该回答时的系统提示词版本（P5，用于 A/B 归因） */
+    private String promptVersion;
 }

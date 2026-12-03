@@ -54,6 +54,8 @@ public class AgentLoopService {
     private final com.buildcloud.ai.service.memory.MemoryService memoryService;
     /** 上下文压缩器（P4）；为 null 时不压缩 */
     private final com.buildcloud.ai.service.memory.ContextCompressor contextCompressor;
+    /** 提示词管理器（P5）；为 null 时用内置简短提示词 */
+    private final com.buildcloud.ai.service.prompt.PromptManager promptManager;
 
     /**
      * 完整构造器（Spring 用）
@@ -66,20 +68,22 @@ public class AgentLoopService {
     public AgentLoopService(ChatService chatService, ToolRegistry toolRegistry,
                             ObjectMapper objectMapper,
                             com.buildcloud.ai.service.memory.MemoryService memoryService,
-                            com.buildcloud.ai.service.memory.ContextCompressor contextCompressor) {
+                            com.buildcloud.ai.service.memory.ContextCompressor contextCompressor,
+                            com.buildcloud.ai.service.prompt.PromptManager promptManager) {
         this.chatService = chatService;
         this.toolRegistry = toolRegistry;
         this.objectMapper = objectMapper;
         this.memoryService = memoryService;
         this.contextCompressor = contextCompressor;
+        this.promptManager = promptManager;
     }
 
     /**
-     * 简化构造器（单测用：不带记忆与压缩）
+     * 简化构造器（单测用：不带记忆、压缩与提示词文件）
      */
     public AgentLoopService(ChatService chatService, ToolRegistry toolRegistry,
                             ObjectMapper objectMapper) {
-        this(chatService, toolRegistry, objectMapper, null, null);
+        this(chatService, toolRegistry, objectMapper, null, null, null);
     }
 
     /**
@@ -260,11 +264,12 @@ public class AgentLoopService {
 
     private String buildSystemPrompt(Long tenantId, Long userId) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是「筑云」建筑工程项目管理平台的智能助手。你的职责是：\n")
-                .append("1. 回答关于建筑工程规范、材料验收、施工管理的问题；\n")
-                .append("2. 当用户询问项目、库存、申领单等业务数据时，使用提供的工具查询数据库，如实返回结果；\n")
-                .append("3. 查询不到数据时如实说「未找到」，绝不编造数字或凭空推测；\n")
-                .append("4. 回答简洁准确，涉及数据的回答注明来源（工具查询结果或知识库引用）。\n");
+        // 提示词从版本化资源加载（P5）：改提示词不用改代码，且能追溯版本
+        if (promptManager != null) {
+            sb.append(promptManager.getSystemPrompt());
+        } else {
+            sb.append("你是筑云平台的智能助手。需要业务数据时调用工具查询，查不到就如实说未找到。");
+        }
 
         // 长期记忆注入（P3）：把用户的历史偏好/事实拼进提示词
         if (memoryService != null && userId != null) {
@@ -304,6 +309,8 @@ public class AgentLoopService {
         private List<ToolInvocationLog> toolLogs;
         /** 上下文压缩信息（P4，未压缩时为 null） */
         private CompressInfo compressInfo;
+        /** 本次使用的系统提示词版本（P5，用于对照评测） */
+        private String promptVersion;
 
         public int totalTokens() {
             return promptTokens + completionTokens;

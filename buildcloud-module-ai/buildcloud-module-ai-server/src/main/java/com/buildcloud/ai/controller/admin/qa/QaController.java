@@ -71,6 +71,9 @@ public class QaController {
     @Resource
     private com.buildcloud.ai.service.memory.MemoryService memoryService;
 
+    @Resource
+    private com.buildcloud.ai.service.prompt.PromptManager promptManager;
+
     @PostMapping("/ask")
     @Operation(summary = "知识库问答", description = "检索知识库并生成带引用的回答（支持多轮会话）")
     public CommonResult<QaAskRespVO> ask(@Valid @RequestBody QaAskReqVO reqVO) {
@@ -142,7 +145,7 @@ public class QaController {
                     Boolean.TRUE.equals(resp.getRejected()), resp.getRejectReason(),
                     answer.getPromptTokens(), answer.getCompletionTokens(),
                     resp.getLatencyMs() == null ? 0 : resp.getLatencyMs().intValue(),
-                    resp.getModel());
+                    resp.getModel(), resolvePromptVersion());
         } catch (Exception e) {
             log.error("[ask][会话落库失败 sessionId={}（不影响本次回答）]", session.getId(), e);
         }
@@ -282,6 +285,15 @@ public class QaController {
         private Integer version;
         @Schema(description = "更新时间")
         private java.time.LocalDateTime updateTime;
+    }
+
+    /** 取当前提示词版本（P5：用于落库归因） */
+    private String resolvePromptVersion() {
+        try {
+            return promptManager == null ? "unknown" : promptManager.getCurrentVersion();
+        } catch (Exception e) {
+            return "unknown";
+        }
     }
 
     private static String abbreviate(String s) {
