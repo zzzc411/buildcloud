@@ -1,24 +1,29 @@
 #!/bin/bash
 # =============================================================================
-# 筑云 BuildCloud 服务启动脚本（适配 4核8G 云服务器）
+# 筑云 BuildCloud 服务开关（适配 4核8G 云服务器）
 #
-# 为什么每个服务只给 384M 堆：
-#   8 个服务 × 384M ≈ 3.0GB，加中间件 2.5GB + 系统 0.5GB ≈ 6.0GB，
-#   留 1.5GB 余量给 PageCache 和突发。设 512M 会挤爆（8×512=4GB）。
+# 服务清单、jar 路径、端口、堆大小统一来自 scripts/services.conf —— 本脚本不重复维护。
 #
 # 为什么按顺序启动并 sleep：
 #   服务要向 Nacos 注册、网关要订阅服务列表。Nacos 没就绪时启动服务会失败。
 #   gateway 必须先等 system/infra/bpm 起来，否则路由表是空的。
 #
 # 用法：
-#   bash scripts/start-all.sh              # 启动全部
-#   bash scripts/start-all.sh system       # 只启动 system
-#   bash scripts/start-all.sh --stop       # 停止全部
+#   bash scripts/start-services.sh               # 启动全部（按依赖顺序）
+#   bash scripts/start-services.sh material      # 只启动一个（已在跑则跳过）
+#   bash scripts/start-services.sh --restart     # 全部重启（先全停再按序起，dev-deploy.sh all 使用）
+#   bash scripts/start-services.sh --stop        # 停止全部
+#   bash scripts/start-services.sh --status      # 只看状态
+#
+# 只改了代码想上线 → 用 dev-deploy.sh <模块>，它会先编译再调本脚本重启。
 # =============================================================================
 set -u
 
 cd "$(dirname "$0")/.." || exit 1
 BASE_DIR=$(pwd)
+
+# shellcheck disable=SC1091
+. "$(dirname "$0")/services.conf"
 
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 JAVA=$JAVA_HOME/bin/java
@@ -28,133 +33,162 @@ source docker/.env
 
 mkdir -p logs
 
-# ---- 统一 JVM 参数 ----
+# ---- 统一 JVM 参数（全脚本唯一来源；dev-deploy.sh 通过本脚本启动，因此自动继承）----
 # · HeapDumpOnOutOfMemoryError：OOM 时自动转储，事后可分析
 # · UseG1GC：低延迟 + 大堆友好（相比 ParallelGC 停顿更短）
 # · MaxMetaspaceSize：限制元空间，防止类加载泄漏吃满内存
-JVM_OPTS="-Xms256m -Xmx384m
-  -XX:+UseG1GC
-  -XX:MaxGCPauseMillis=200
-  -XX:MetaspaceSize=96m -XX:MaxMetaspaceSize=256m
-  -XX:+HeapDumpOnOutOfMemoryError
-  -XX:HeapDumpPath=$BASE_DIR/logs
-  -Dfile.encoding=UTF-8
-  -Duser.timezone=Asia/Shanghai"
-
-# 服务定义：名称|jar 路径|端口
-SERVICES=(
-  "system|yudao-module-system/yudao-module-system-server/target/yudao-module-system-server.jar|48081"
-  "infra|yudao-module-infra/yudao-module-infra-server/target/yudao-module-infra-server.jar|48082"
-  "bpm|yudao-module-bpm/yudao-module-bpm-server/target/yudao-module-bpm-server.jar|48083"
-  "gateway|yudao-gateway/target/yudao-gateway.jar|48080"
-  "project|buildcloud-module-project/buildcloud-module-project-server/target/buildcloud-module-project-server.jar|48084"
-  "material|buildcloud-module-material/buildcloud-module-material-server/target/buildcloud-module-material-server.jar|48085"
-  "report|buildcloud-module-report/buildcloud-module-report-server/target/buildcloud-module-report-server.jar|48086"
-  "ai|buildcloud-module-ai/buildcloud-module-ai-server/target/buildcloud-module-ai-server.jar|48087"
-)
+# · 堆大小按服务分级，见 services.conf 第 4 列（material 448m / ai 512m / report 256m …）
+jvm_opts() {
+  local heap=$1
+  echo "-Xms$(( ${heap%m} / 2 ))m -Xmx$heap \
+    -XX:+UseG1GC -XX:MaxGCPauseMillis=200 \
+    -XX:MetaspaceSize=96m -XX:MaxMetaspaceSize=192m \
+    -Xss512k -XX:MaxDirectMemorySize=128m \
+    -XX:+UseStringDeduplication \
+    -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=$BASE_DIR/logs \
+    -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai"
+}
 
 port_listening() {
-  lsof -Pi :"$1" -sTCP:LISTEN -t >/dev/null 2>&1
+  ss -tln 2>/dev/null | grep -q ":$1 "
+}
+
+stop_one() {
+  local name=$1 jar_base=$2
+  local pids
+  pids=$(pgrep -f "$jar_base" 2>/dev/null || true)
+  [ -z "$pids" ] && return 0
+  # shellcheck disable=SC2086
+  kill $pids 2>/dev/null || true
+  for _ in $(seq 1 15); do
+    sleep 1
+    pgrep -f "$jar_base" > /dev/null 2>&1 || { echo "  [$name] 已停止"; return 0; }
+  done
+  pkill -9 -f "$jar_base" 2>/dev/null || true
+  sleep 1
+  echo "  [$name] 已强制停止"
 }
 
 stop_all() {
   echo "[停止] 所有 Java 服务..."
-  pkill -f "buildcloud-module-(project|material|report|ai)" 2>/dev/null || true
-  pkill -f "yudao-(gateway|module-system|module-infra|module-bpm)" 2>/dev/null || true
-  sleep 3
-  echo "[停止] 完成"
+  for row in "${SERVICES[@]}"; do
+    IFS='|' read -r name pl _port _heap _path _how <<< "$row"
+    name=$(echo "$name" | xargs); pl=$(echo "$pl" | xargs)
+    stop_one "$name" "$(basename "$(service_jar "$name" "$pl")")"
+  done
 }
 
 start_one() {
-  local name=$1 jar=$2 port=$3
+  local name=$1 pl=$2 port=$3 heap=$4 jar
+  jar=$(service_jar "$name" "$pl")
 
   if port_listening "$port"; then
-    echo "  [$name] 端口 $port 已占用，跳过"
-    return
+    echo "  [$name] 端口 $port 已占用，跳过（如需重启请先 $0 --stop $name）"
+    return 0
   fi
-
-  # 等待 jar 存在（首次编译时可能还没生成）
   if [ ! -f "$jar" ]; then
-    echo "  [$name] ⚠️  jar 不存在：$jar"
-    return
+    echo "  [$name] ⚠️  jar 不存在：$jar（先跑 dev-deploy.sh $name 编译）"
+    return 1
   fi
 
-  echo "  [$name] 启动（port=$port）..."
-  nohup $JAVA $JVM_OPTS -jar "$jar" \
+  echo "  [$name] 启动（port=$port, -Xmx$heap）..."
+  # shellcheck disable=SC2046
+  nohup $JAVA $(jvm_opts "$heap") -jar "$jar" \
     --spring.profiles.active=local \
     > "logs/$name.out.log" 2>&1 &
   echo "  [$name] PID=$!"
 }
 
 wait_port() {
-  local name=$1 port=$2 timeout=${3:-90}
+  local name=$1 port=$2 timeout=${3:-120}
   local i=0
-  while [ $i -lt $timeout ]; do
-    if port_listening "$port"; then
-      echo "  [$name] ✅ 已就绪（${i}s）"
-      return 0
-    fi
+  while [ $i -lt "$timeout" ]; do
+    port_listening "$port" && { echo "  [$name] ✅ 端口就绪（${i}s）"; return 0; }
     sleep 1
     i=$((i + 1))
   done
-  echo "  [$name] ❌ 超时未就绪（${timeout}s），看 logs/$name.out.log"
+  echo "  [$name] ❌ ${timeout}s 内端口未就绪，看 logs/$name.out.log"
   return 1
+}
+
+start_matching() {
+  local pattern=$1
+  for row in "${SERVICES[@]}"; do
+    IFS='|' read -r name pl port heap _path _how <<< "$row"
+    name=$(echo "$name" | xargs); pl=$(echo "$pl" | xargs)
+    port=$(echo "$port" | xargs); heap=$(echo "$heap" | xargs)
+    case "$name" in
+      $pattern)
+        start_one "$name" "$pl" "$port" "$heap"
+        wait_port "$name" "$port" 120 || true
+        ;;
+    esac
+  done
 }
 
 # ---- 主流程 ----
 case "${1:-all}" in
   --stop|stop)
     stop_all
-    exit 0
     ;;
-  all)
-    echo "=== 启动全部服务（4核8G 优化配置）==="
-    echo "JVM: $JVM_OPTS"
+
+  --status|status)
+    for row in "${SERVICES[@]}"; do
+      IFS='|' read -r name pl port heap _path _how <<< "$row"
+      name=$(echo "$name" | xargs); pl=$(echo "$pl" | xargs)
+      port=$(echo "$port" | xargs)
+      if port_listening "$port"; then
+        echo "  ✅ $name (:$port) 运行中"
+      else
+        echo "  ❌ $name (:$port) 未运行"
+      fi
+    done
+    ;;
+
+  all|--restart)
+    [ "$1" = "--restart" ] && { echo "=== 全量重启 ==="; stop_all; sleep 3; }
+    echo "=== 启动全部服务（4核8G 分级堆，清单见 scripts/services.conf）==="
     echo ""
 
-    # 阶段 1：基座核心（system 是其他服务的权限依赖）
+    # 阶段 1：基座 system 先起（其他服务依赖它的权限/字典）
     echo "[阶段1] 基座服务"
-    IFS='|' read -r n j p <<< "${SERVICES[0]}"; start_one "$n" "$j" "$p"
-    wait_port "$n" "$p" 120 || true
-
-    IFS='|' read -r n j p <<< "${SERVICES[1]}"; start_one "$n" "$j" "$p"
-    IFS='|' read -r n j p <<< "${SERVICES[2]}"; start_one "$n" "$j" "$p"
+    start_matching "system"
+    start_matching "infra"
+    start_matching "bpm"
     sleep 25
 
-    # 阶段 2：网关（必须在基座之后）
+    # 阶段 2：网关（必须在基座之后，否则路由表为空）
     echo ""
     echo "[阶段2] 网关"
-    IFS='|' read -r n j p <<< "${SERVICES[3]}"; start_one "$n" "$j" "$p"
-    wait_port "$n" "$p" 90 || true
+    start_matching "gateway"
 
     # 阶段 3：自研服务
     echo ""
     echo "[阶段3] 自研服务"
-    for i in 4 5 6 7; do
-      IFS='|' read -r n j p <<< "${SERVICES[$i]}"
-      start_one "$n" "$j" "$p"
-      sleep 12
+    for row in "${SERVICES[@]}"; do
+      IFS='|' read -r name pl port heap _path _how <<< "$row"
+      name=$(echo "$name" | xargs); pl=$(echo "$pl" | xargs)
+      port=$(echo "$port" | xargs); heap=$(echo "$heap" | xargs)
+      case "$name" in
+        project|material|report|ai)
+          start_one "$name" "$pl" "$port" "$heap"
+          sleep 12
+          ;;
+      esac
     done
 
     echo ""
-    echo "=== 全部已启动，30 秒后执行健康检查 ==="
+    echo "=== 全部已启动，30 秒后执行健康检查（按响应体 code 判定）==="
     sleep 30
     bash scripts/check-health.sh
     ;;
-  
-  # 单个服务启动
-  system|infra|bpm|gateway|project|material|report|ai)
-    for svc in "${SERVICES[@]}"; do
-      IFS='|' read -r n j p <<< "$svc"
-      if [ "$n" = "$1" ]; then
-        start_one "$n" "$j" "$p"
-        wait_port "$n" "$p" 120 || true
-        exit 0
-      fi
-    done
+
+  gateway|system|infra|bpm|project|material|report|ai)
+    start_matching "$1"
     ;;
+
   *)
-    echo "用法：$0 [all|system|infra|bpm|gateway|project|material|report|ai|--stop]"
+    echo "用法：$0 [all|--restart|--stop|--status|gateway|system|infra|bpm|project|material|report|ai]"
     exit 1
     ;;
 esac
