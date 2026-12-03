@@ -126,11 +126,50 @@ ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/deploy-frontend.sh"
 # ① 本地编译 + 单测通过（R-5）后提交推送
 git add <改动文件> && git commit -m "feat(xxx): ..." && git push origin main
 
-# ② 主控在云端增量编译并重启对应服务（约 3-4 分钟）
+# ② 主控在云端增量编译并重启对应服务（约 2-4 分钟）
 ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material"
 
-# ③ 回归：curl 关键接口 code=0
+# ③ 脚本末尾自动跑 check-health.sh 并打印响应体判定；不过关会提示回滚命令
+#    回滚：bash ~/buildcloud/scripts/dev-deploy.sh material --rollback
 ```
+
+**脚本清单（唯一允许的云端操作入口，禁止手工拼 mvn/pkill/java 命令）：**
+
+| 场景 | 命令 | 说明 |
+| --- | --- | --- |
+| 前端发布 | `scripts/deploy-frontend.sh` | 拉码→依赖→构建→自检→备份→发布→四项回归；`--rollback` 回滚上一版 |
+| 后端单模块部署 | `scripts/dev-deploy.sh <模块>` | 拉码→增量编译→**备份旧 jar**→重启→探活；`--rollback` 用 `.jar.prev` 还原 |
+| 后端全量（改 pom） | `scripts/dev-deploy.sh all` | 全量编译 + 按依赖顺序全量重启，约 10-12 分钟 |
+| 服务开关 | `scripts/start-services.sh <服务> \| --stop \| --status \| --restart` | 只起停不编译，参数统一读 `services.conf` |
+| 健康检查 | `scripts/check-health.sh [服务]` | 判定看响应体：网关要求 `code=0`；服务要求 401/403 或含 `code` 的 JSON |
+| 服务器快照 | `scripts/diag-server.sh` | 内存/端口（含 127.0.0.1 vs 0.0.0.0）/Docker/JVM 参数/Swap/磁盘 |
+| 绑定地址校正 | `scripts/fix-binding.sh` | 一次性事故修复：全量重启并核对 Nacos 注册 IP 与监听一致 |
+
+**服务清单是唯一事实来源**：`scripts/services.conf`（名称 / 模块路径 / 端口 / 堆 / 探活路径 / 探活方式）。
+新增模块或改端口**只改这一个文件**，`start-services.sh`、`dev-deploy.sh`、`check-health.sh`、`fix-binding.sh` 自动生效。
+禁止在任何脚本里再写一份端口或 JVM 参数表。
+
+**调试与诊断（后端改完不生效时按顺序排查）：**
+
+```bash
+# ① 全链路状态：谁没起来、谁 5xx
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/check-health.sh"
+
+# ② 单个服务：日志尾巴（日志在 ~/buildcloud/logs/<服务>.out.log）
+ssh <user>@<cloud-host> "tail -100 ~/buildcloud/logs/material.out.log"
+
+# ③ 机器层面：内存是否爆、端口是否绑错、中间件是否活着
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/diag-server.sh"
+
+# ④ 只重启不编译（判断是代码问题还是环境问题）
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/start-services.sh material"
+```
+
+**重启窗口的预期行为**：`dev-deploy.sh` 停旧进程到新端口就绪之间有 5-15 秒，这期间前端报 `503 Unable to find instance` 是正常的，等 `check-health.sh` 通过即可，不要当成 bug 去改代码。
+
+> ⚠️ **同名模块冲突**：基座 java 模块叫 `yudao-module-material`（是 `buildcloud-module-material` 的依赖库，**不是服务**）。
+> 看到 `yudao-module-material-*` 出现在编译日志里很正常，但**任何时候都不要 `pkill -f yudao-module-material`**，
+> 曾因此误杀基座进程。一律用 `dev-deploy.sh <服务名>` / `start-services.sh <服务名>` 操作。
 
 **关键认知（务必理解，否则会做无效劳动）：**
 
@@ -143,9 +182,10 @@ ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material"
 
 **并发改动保护：**
 
-- 部署脚本检测到**工作区有未提交内容改动**时会跳过 `git pull`，用当前工作区代码构建（避免覆盖他人调试中的改动），并打印被跳过的文件；
-- 因此**线上版本可能不等于 `origin/main`**。出现「明明 push 了却没生效」时，先跑 `git -c core.fileMode=false status --short` 看云端是否有脏文件；
-- 多人同时改前端时，每次部署前由主控确认云端工作区干净（`frontend-dist/` 与 `logs/` 除外）。
+- **前端脚本**（`deploy-frontend.sh`）检测到工作区有未提交内容改动时**跳过 `git pull`**，用当前工作区代码构建（避免覆盖他人调试中的改动），并打印被跳过的文件；因此前端线上版本可能不等于 `origin/main`；
+- **后端脚本**（`dev-deploy.sh`）相反：检测到脏工作区**直接中止**，必须显式加 `--no-pull` 才用当前工作区编译（并打印警告）。理由：后端产物是 jar，用脏工作区编译出的 jar 无法追溯对应哪个 commit；
+- 出现「明明 push 了却没生效」时，先跑 `git -c core.fileMode=false status --short` 看云端是否有脏文件；
+- 多人同时改动时，每次部署前由主控确认云端工作区干净（`frontend-dist/`、`logs/`、`*.prev` 除外）。
 
 **云端环境基线**（详见 [docs/ops/cloud-devops-guide.md](docs/ops/cloud-devops-guide.md)）：
 
