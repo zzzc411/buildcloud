@@ -143,28 +143,38 @@ jcmd <pid> VM.native_memory summary
 
 ## 3. 服务开关
 
+> 服务清单（模块路径 / 端口 / 堆 / 探活路径）唯一来源：`scripts/services.conf`。
+> 下面的脚本都读它，**不要在文档或终端里手抄端口**。
+
 ### 3.1 单个服务
 
 ```bash
-# 启动
-bash ~/buildcloud/scripts/start-services.sh material
+cd ~/buildcloud
 
-# 停止（按 jar 名精确匹配）
-pkill -f "buildcloud-module-material-server.jar"
+# 启动（已在跑会跳过）
+bash scripts/start-services.sh material
 
-# 确认
-ss -tln | grep 48085    # 无输出 = 已停
+# 只看状态（8 个服务 × 端口）
+bash scripts/start-services.sh --status
+
+# 停止：按 jar 名精确匹配，不要用模块前缀模糊匹配
+PID=$(pgrep -f buildcloud-module-material-server.jar) && kill $PID
 ```
 
 ### 3.2 全部服务
 
 ```bash
-# 启动全部（会按依赖顺序：system → gateway → 自研）
-bash ~/buildcloud/scripts/start-services.sh all
+# 启动全部（按依赖顺序：system → infra → bpm → gateway → 自研）
+bash scripts/start-services.sh all
+
+# 全量重启（先停后起）
+bash scripts/start-services.sh --restart
 
 # 停止全部
-pkill -f "yudao-module|buildcloud-module|yudao-gateway"
+bash scripts/start-services.sh --stop
 ```
+
+不要用 `pkill -f "yudao-module|buildcloud-module|yudao-gateway"` 这种模糊匹配：基座的 `yudao-module-material` 等是**依赖库**，一旦被误杀会连带停机。
 
 ### 3.3 中间件（Docker）
 
@@ -310,34 +320,36 @@ ss -tln | grep -E ":(80|4808[0-9]) "
 
 ### 5.2 开发流程（改代码 → 上线）
 
+> **云端禁止直接改源码文件**（AGENTS.md §5.1 铁律 1/4：云端只拉不推、禁止 scp 同步源码）。
+> 改代码一律在本地 `D:\project\buildcloud` 完成、编译通过后 push；云端只执行部署脚本。
+
 ```bash
-# 在 VS Code 的服务器终端里
+# 本地：编译 + 单测（R-5）通过后提交推送
+git add <改动文件> && git commit -m "fix(material): ..." && git push origin main
 
-# 1. 改代码（直接在服务器文件上改）
-
-# 2. 编译改动的模块（-am 连带编译依赖）
-mvn -B -ntp -DskipTests -pl buildcloud-module-material/buildcloud-module-material-server -am package
-
-# 3. 重启该服务
-pkill -f buildcloud-module-material-server.jar
-sleep 3
-source docker/.env
-export MYSQL_HOST=127.0.0.1 MYSQL_PORT=13306 MYSQL_USER=yudao
-export MYSQL_PASSWORD="$MYSQL_PASSWORD" MYSQL_DATABASE=ruoyi-vue-pro
-export REDIS_HOST=127.0.0.1 REDIS_PORT=16379 REDIS_PASSWORD="$REDIS_PASSWORD"
-# ⚠️ 不要加 --server.address=127.0.0.1（见 §4.2：会导致 Nacos 注册内网 IP 与本机监听不匹配）
-nohup java -Xms256m -Xmx448m -XX:+UseG1GC \
-  -XX:MaxMetaspaceSize=192m -Xss512k -XX:MaxDirectMemorySize=128m \
-  -jar buildcloud-module-material/buildcloud-module-material-server/target/*.jar \
-  --spring.profiles.active=local \
-  > logs/material.out.log 2>&1 &
-
-# 4. 验证
-sleep 40
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:48085/admin-api/system/auth/login
+# 云端：一条命令完成「拉码 → 编译 → 备份 jar → 重启 → 探活」
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material"
 ```
 
-**耗时约 3-4 分钟**（编译 2-3 分 + 启动 40 秒）
+`dev-deploy.sh` 内部做的事（不需要也不允许手工重放）：
+
+| 步骤 | 说明 |
+| --- | --- |
+| 拉代码 | 工作区**有未提交改动则直接中止**（防止用非 commit 的代码编译）；紧急时显式加 `--no-pull` |
+| 编译 | `mvn -pl <模块> -am package -DskipTests`，增量 2-3 分钟；**服务器上不跑单测**（R-5 在本地做） |
+| 备份 | 现网 jar 复制为 `<jar>.prev`，供 `--rollback` 使用 |
+| 重启 | 停进程 → 调 `start-services.sh <服务>`，JVM 参数与全量启动完全一致 |
+| 探活 | 调 `check-health.sh <服务>`，**看响应体**：网关 code=0 / 服务 401·403 或含 code 的 JSON |
+
+**回滚**：
+
+```bash
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material --rollback"
+```
+
+回滚是**产物级**的（jar 还原），服务器源码仍是 `main` 最新版；要彻底回退，先在本地 `git revert` 再正常部署一次。
+
+> 常见误判：`curl http://127.0.0.1:48085/admin-api/system/auth/login` 这类「拿网关路径打业务服务」的探针**恒 404**，不能当作服务健康判据。统一用 `check-health.sh`，它按 `scripts/services.conf` 里每个服务自己的路径探测。
 
 ### 5.3 备选：Code-Server（浏览器版 VS Code）
 
@@ -385,33 +397,33 @@ location /code/ {
 
 ### 6.1 更新速查表
 
-| 改动 | 命令 | 耗时 |
+> **唯一入口是脚本**（AGENTS.md §5.2）。下表是「哪个脚本 + 大概多久」，不要照着拼命令。
+
+| 改动 | 脚本 | 耗时 |
 | --- | --- | --- |
-| **Java 代码** | `mvn -pl <module> -am package` + 重启该服务 | 3-4 min |
-| 前端代码 | 服务器 `pnpm build:prod`（Node 已装），或本地构建后 `scp dist` | 2-3 min |
-| SQL | `docker exec -i bc-mysql mysql ... < xxx.sql` | 10 s |
-| pom.xml 加依赖 | 全量 `mvn clean package` | 12-15 min |
+| **Java 代码** | `bash scripts/dev-deploy.sh <服务>` | 2-4 min |
+| 前端代码 | `bash scripts/deploy-frontend.sh` | 1-2 min（构建 40-90 s + 回归） |
+| SQL | `docker exec -i bc-mysql mysql ... < xxx.sql`（改表结构属 R-4，先问人） | 10 s |
+| pom.xml 加依赖 / 新增模块 | `bash scripts/dev-deploy.sh all` | 10-12 min |
+| 回滚后端 | `bash scripts/dev-deploy.sh <服务> --rollback` | 1 min |
+| 回滚前端 | `bash scripts/deploy-frontend.sh --rollback` | 10 s |
 
 ### 6.2 从 GitHub 拉最新代码
 
-```bash
-cd ~/buildcloud
-git pull origin main
-# 然后按 6.1 重新编译对应模块
-```
+拉取已内置在部署脚本里，**不需要单独 `git pull`**：
+
+- `dev-deploy.sh`：工作区有未提交改动 → 中止（先把改动回流到本地提交）；干净且落后 → 自动拉取；
+- `deploy-frontend.sh`：工作区有未提交改动 → 跳过拉取并用当前工作区构建（打印警告）；干净 → 自动拉取。
 
 ### 6.3 前端更新
 
-```powershell
-# 本地构建
-cd D:\project\buildcloud\yudao-ui\yudao-ui-admin-vue3
-pnpm build:prod
+前端**不再采用「本地构建 + scp 上传」**（AGENTS.md §5.1 铁律 4）。云端一条命令：
 
-# 上传
-scp -r dist-prod/* <user>@<cloud-host>:~/buildcloud/frontend-dist/
-
-# 无需重启（Nginx 直接读文件）
+```bash
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/deploy-frontend.sh"
 ```
+
+脚本完成：拉码 → 依赖检查 → `pnpm build:prod` → 产物自检 → 备份 `frontend-dist.bak` → 发布 → 四项回归，无需重启 Nginx。
 
 ---
 
@@ -420,30 +432,36 @@ scp -r dist-prod/* <user>@<cloud-host>:~/buildcloud/frontend-dist/
 ### 7.1 服务起不来
 
 ```bash
-# 看日志
+cd ~/buildcloud
+# 一次看全：谁没起、谁 5xx、失败服务日志摘要
+bash scripts/check-health.sh
+
+# 单独看日志
 tail -100 logs/xxx.out.log
 grep -E "ERROR|Caused by" logs/xxx.out.log | head -10
 ```
 
 | 错误 | 原因 | 解法 |
 | --- | --- | --- |
-| `Access denied for user` | 环境变量没注入 | 确认 `export MYSQL_PASSWORD` |
+| `Access denied for user` | 环境变量没注入 | `source docker/.env` 后经脚本重启 |
 | `Connection refused` | 中间件没起 | `docker ps` 检查 |
-| `Port already in use` | 端口占用 | `lsof -i:48085` 找进程 |
-| `OutOfMemoryError` | 堆太小 | 调大 `-Xmx` |
+| `Port already in use` | 端口占用 | `bash scripts/start-services.sh --status`，再 `lsof -i:<port>` |
+| `OutOfMemoryError` | 堆太小 | 改 `scripts/services.conf` 第 4 列后 `--restart` |
+| 探活 404 | 探测路径过期 | 改 `scripts/services.conf` 第 5 列 |
 
 ### 7.2 内存不足
 
 ```bash
-# 看谁在吃内存
-ps aux --sort=-%mem | head -10
-docker stats --no-stream
+# 一次性快照：各服务 RSS vs Xmx、Docker、Swap、磁盘
+bash ~/buildcloud/scripts/diag-server.sh
 
 # 应急释放
-pkill -f "buildcloud-module-report"   # 停非核心
-jcmd <pid> GC.run                     # 触发 GC
-docker builder prune -f               # 清缓存
+bash ~/buildcloud/scripts/start-services.sh --stop   # 全停
+jcmd <pid> GC.run                                    # 触发 GC
+docker builder prune -f                              # 清构建缓存
 ```
+
+停单个非核心服务请按 PID 精确停（`pgrep -f <jar 名>`），不要用模块前缀模糊匹配——基座的 `yudao-module-*` 是依赖库。
 
 ### 7.3 前端打不开
 
@@ -451,6 +469,7 @@ docker builder prune -f               # 清缓存
 sudo nginx -t                          # 配置检查
 sudo tail -50 /var/log/nginx/error.log
 curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1/
+bash ~/buildcloud/scripts/deploy-frontend.sh --rollback   # 回滚上一版产物
 ```
 
 ---
@@ -498,3 +517,4 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1/
 | --- | --- | --- |
 | v1.0 | 2026-12-03 | 首版：服务定位、JVM 调优（可用内存 582MB→2304MB）、安全加固（非 gateway 只监听本机）、云端开发方案对比 |
 | v1.1 | 2026-12-03 | 实测校正：§5.2 删除自相矛盾的 `--server.address=127.0.0.1`；§8 快照改为实测 3 服务（project 未运行）；新增 §8.1 云端开发环境（Node 24.14.0 / pnpm 10.34.9）、§8.2 代码纳管记录 |
+| v1.2 | 2026-12-04 | 与 AGENTS.md §5.2 对齐：§3 服务开关改为读 `scripts/services.conf`；§5.2 删除「云端直接改源码 + 手敲 mvn/nohup」旧流程，改为 `dev-deploy.sh`（含 jar 回滚）；§6 前端删除 scp 上传口径、统一 `deploy-frontend.sh`；§7 判据改为 `check-health.sh` 响应体判定；真实公网 IP 全部替换为 `<cloud-host>` 占位（R-1） |

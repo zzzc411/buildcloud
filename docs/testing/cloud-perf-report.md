@@ -4,7 +4,7 @@
 | --- | --- |
 | 版本 | v1.0（2026-12-03） |
 | 环境 | 腾讯云轻量 4核8G / Ubuntu 22.04 |
-| 部署位置 | `43.139.148.109` |
+| 部署位置 | `<cloud-host>`（真实地址见本地未跟踪配置，不入库，R-1） |
 | **压测架构** | **本地 Windows 当压测机 → 公网 → 云服务端**（已分离） |
 | 口径 | 全部真实 HTTP 调用，无模拟（AGENTS R-6） |
 
@@ -47,8 +47,8 @@
 ### 2.3 公网访问
 
 ```
-http://43.139.148.109/          → 前端（Nginx 静态文件）
-http://43.139.148.109/admin-api/ → 网关（Nginx 反代 48080）
+http://<cloud-host>/          → 前端（Nginx 静态文件）
+http://<cloud-host>/admin-api/ → 网关（Nginx 反代 48080）
 ```
 
 **验证结果**：
@@ -307,7 +307,7 @@ cd D:\project\buildcloud
 $env:JAVA_HOME='D:\project\tools\jdk-17.0.21.1+2'
 & "$env:JAVA_HOME\bin\javac.exe" -encoding UTF-8 -d "$env:TEMP\bcperf" scripts\perf\PerfRunner.java
 & "$env:JAVA_HOME\bin\java.exe" -cp "$env:TEMP\bcperf" com.buildcloud.perf.PerfRunner `
-  --url http://43.139.148.109/admin-api --token <token> --ids ids.txt `
+  --url http://<cloud-host>/admin-api --token <token> --ids ids.txt `
   --concurrency 100 --seconds 20 --label cloud-100
 ```
 

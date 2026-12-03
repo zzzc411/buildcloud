@@ -193,7 +193,7 @@ cd D:\project\buildcloud
 tar -czf "$env:TEMP\bc.tar.gz" --exclude='*/target/*' --exclude='*/node_modules/*' --exclude='*/.git/*' --exclude='*/data/*' buildcloud-module-* yudao-* sql docker pom.xml
 
 # 上传
-scp "$env:TEMP\bc.tar.gz" ubuntu@43.139.148.109:~/buildcloud.tar.gz
+scp "$env:TEMP\bc.tar.gz" <user>@<cloud-host>:~/buildcloud.tar.gz
 ```
 
 ```bash
@@ -347,75 +347,32 @@ yudao-module-system/yudao-module-system-server/target/*.jar
 ...
 ```
 
-### 3.6 配置 JVM 参数（**8G 内存的关键**）
+### 3.6 JVM 参数（**8G 内存的关键**）
 
-创建启动脚本 `~/buildcloud/scripts/start-all.sh`：
+> **不要在服务器上另写一份启动脚本**。JVM 参数与服务清单收在仓库里，随 git 更新：
+>
+> - `scripts/services.conf`：每个服务的**堆大小**（material 448m / ai 512m / project 384m / report 256m …）
+> - `scripts/start-services.sh`：统一的公共参数（G1 / MaxGCPauseMillis=200 / Metaspace 96-192m / Xss512k / DirectMemory 128m / StringDedup / HeapDump 到 `logs/`）
+
+改堆大小只需改 `services.conf` 第 4 列，然后：
 
 ```bash
-#!/bin/bash
-# 筑云服务启动脚本（适配 4核8G）
-
-set -e
-cd "$(dirname "$0")/.."
-source docker/.env
-
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-JAVA=$JAVA_HOME/bin/java
-
-# 统一 JVM 参数：384M 堆 + G1 + 快速 OOM 转储
-JVM_OPTS="-Xms256m -Xmx384m -XX:+UseG1GC -XX:MaxGCPauseMillis=200 \
-          -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/heapdump"
-
-start_service() {
-  local name=$1
-  local jar=$2
-  local port=$3
-
-  if lsof -Pi :$port -sTCP:LISTEN -t >/dev/null 2>&1; then
-    echo "[$name] 端口 $port 已占用，跳过"
-    return
-  fi
-
-  echo "[$name] 启动中（port=$port）..."
-  nohup $JAVA $JVM_OPTS -jar "$jar" \
-    --spring.profiles.active=local \
-    > "logs/$name.out.log" 2>&1 &
-
-  echo "[$name] PID=$!"
-}
-
-mkdir -p logs
-
-# ---- 基座服务 ----
-start_service system  yudao-module-system/yudao-module-system-server/target/*.jar              48081
-sleep 20
-start_service infra   yudao-module-infra/yudao-module-infra-server/target/*.jar                48082
-start_service bpm     yudao-module-bpm/yudao-module-bpm-server/target/*.jar                    48083
-sleep 15
-start_service gateway yudao-gateway/target/*.jar                                               48080
-sleep 10
-
-# ---- 自研服务 ----
-start_service project  buildcloud-module-project/buildcloud-module-project-server/target/*.jar   48084
-start_service material buildcloud-module-material/buildcloud-module-material-server/target/*.jar 48085
-start_service report   buildcloud-module-report/buildcloud-module-report-server/target/*.jar     48086
-start_service ai       buildcloud-module-ai/buildcloud-module-ai-server/target/*.jar             48087
-
-echo ""
-echo "全部服务已启动，用 scripts/check-health.sh 验证"
+bash ~/buildcloud/scripts/start-services.sh --restart
 ```
 
-**为什么是 384M 堆**：
-- 8 个服务 × 384M = 3.0 GB，加上中间件 2.5GB 和系统 0.5GB = **6.0 GB**，留 1.5GB 余量
-- 384M 对演示场景足够（业务逻辑轻，主要是框架开销）
-- **不要设 512M**：8 × 512M = 4GB，会挤爆
+**为什么总额受限**：8 个服务分级堆合计约 2.8GB，加中间件 2.5GB、系统 0.5GB ≈ 5.8GB，为 8G 机器留出余量。
+**不要把所有服务统一设 512M**：8 × 512M = 4GB，会挤爆。
 
 ### 3.7 启动服务
 
 ```bash
-chmod +x ~/buildcloud/scripts/start-all.sh
 cd ~/buildcloud
-bash scripts/start-all.sh
+
+# 按依赖顺序启动全部（system → infra → bpm → gateway → 自研），末尾自动探活
+bash scripts/start-services.sh all
+
+# 只看状态
+bash scripts/start-services.sh --status
 ```
 
 **首次启动约 3-5 分钟**（8 个 JVM 依次启动）
@@ -430,63 +387,26 @@ tail -f logs/system.out.log
 grep -l "Started.*Application" logs/*.out.log
 ```
 
-### 3.8 健康检查脚本
-
-创建 `~/buildcloud/scripts/check-health.sh`：
+### 3.8 健康检查
 
 ```bash
-#!/bin/bash
-# 服务健康检查
-
-check() {
-  local name=$1 port=$2
-  local code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 \
-    "http://127.0.0.1:$port/admin-api/system/auth/login" 2>/dev/null)
-  if [ "$code" = "200" ] || [ "$code" = "401" ] || [ "$code" = "405" ]; then
-    echo "✅ $name (:$port)  健康"
-  else
-    echo "❌ $name (:$port)  HTTP $code"
-  fi
-}
-
-echo "=== 服务健康检查 ==="
-check gateway  48080
-check system   48081
-check infra    48082
-check bpm      48083
-check project  48084
-check material 48085
-check report   48086
-check ai       48087
-
-echo ""
-echo "=== 内存占用 ==="
-free -h
+cd ~/buildcloud
+bash scripts/check-health.sh            # 检查全部
+bash scripts/check-health.sh material   # 只检查一个
 ```
+
+判定口径：`gateway` 打登录接口要求响应体 `code=0`；其余服务直连端口，返回 401/403 或含 `code` 的 JSON 视为就绪。
+探测路径来自 `scripts/services.conf`，接口路径改了就改那里，不要改脚本。
 
 ### 3.9 部署前端
 
-**方式 A：构建静态文件 + Nginx**（推荐生产）
+**统一用脚本，禁止手工构建/上传**（AGENTS.md §5.1 铁律 4 明确禁止 scp 同步源码与产物）：
 
 ```bash
-# 在服务器上构建（需要 Node）
-cd ~/buildcloud/yudao-ui/yudao-ui-admin-vue3
-npm install -g pnpm
-pnpm install --ignore-scripts
-pnpm build:prod
-
-# 产物在 dist/
-ls -lh dist/
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/deploy-frontend.sh"
 ```
 
-**方式 B：本地构建后上传**（服务器内存紧张时用这个）
-
-```powershell
-# 本地
-cd D:\project\buildcloud\yudao-ui\yudao-ui-admin-vue3
-pnpm build:prod
-scp -r dist ubuntu@43.139.148.109:~/buildcloud/frontend-dist
-```
+脚本完成：拉码 → 依赖检查（缺 node_modules 自动装）→ `pnpm build:prod` → 产物自检（文件数/入口 JS/`build/vite` 完整性）→ 备份 `frontend-dist.bak` → 发布到 `frontend-dist/` → 四项回归。回滚用 `--rollback`。
 
 **Nginx 配置** `/etc/nginx/sites-available/buildcloud`：
 
@@ -551,74 +471,58 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 4. 日常更新（最常用）
 
+> **所有更新都从本地发起提交推送，云端只执行脚本。** 不要 ssh 到云端手敲 `mvn` / `pkill` / `nohup java`：
+> 手工执行会漏掉 jar 备份、JVM 参数与探活口径，和全量启动出来的服务行为不一致。
+> 脚本清单与服务清单（端口/堆/探活路径）见 AGENTS.md §5.2 与 `scripts/services.conf`。
+
 ### 4.1 只改了 Java 业务代码（最常见）
 
-```bash
-ssh ubuntu@43.139.148.109
-cd ~/buildcloud
+```powershell
+# 本地：编译 + 受影响单测通过（R-5），然后提交推送
+mvn -q -pl <模块> -am compile
+git add <改动文件> && git commit -m "fix(material): ..." && git push origin main
 
-# 1. 拉取代码（只传 diff，几十 KB）
-git pull origin main
+# 云端：一条命令完成 拉码 → 增量编译 → 备份 jar → 重启 → 探活
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material"
 
-# 2. 编译改动的模块（不用全量编译）
-mvn -B -ntp -DskipTests -pl buildcloud-module-material/buildcloud-module-material-server \
-    -am package
-
-# 3. 重启对应服务
-pkill -f "buildcloud-module-material"
-sleep 3
-source docker/.env
-nohup java -Xms256m -Xmx384m -XX:+UseG1GC \
-  -jar buildcloud-module-material/buildcloud-module-material-server/target/*.jar \
-  --spring.profiles.active=local > logs/material.out.log 2>&1 &
-
-# 4. 验证
-sleep 40
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:48085/admin-api/system/auth/login
+# 失败回滚（还原上一个 jar 并重启）
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material --rollback"
 ```
 
-**耗时**：约 3-5 分钟（git pull 几秒 + 编译 2-3 分钟 + 启动 40 秒）
+**耗时**：2-4 分钟（增量编译 1-3 min + 启动 20-40 s + 探活）。
 
-**`-pl ... -am` 是什么意思**：
-- `-pl`：只编译这个模块
-- `-am`：同时编译它依赖的模块（如 yudao-framework）
-- **不加 `-am` 会报错**：找不到本地依赖
+**不要手工拼 `-pl` 路径**：模块名到路径的映射在 `scripts/services.conf`，写错会编译到错误模块。
 
 ### 4.2 只改了前端
 
 ```bash
-cd ~/buildcloud
-git pull
-cd yudao-ui/yudao-ui-admin-vue3
-pnpm build:prod
-# Nginx 直接指向 dist，无需 reload
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/deploy-frontend.sh"
 ```
 
-**耗时**：约 2-3 分钟
+**耗时**：1-2 分钟，无需 reload Nginx。
 
 ### 4.3 改了配置/SQL
 
 ```bash
-cd ~/buildcloud
-git pull
+# SQL 变更（改表结构属 R-4，不可逆，先问人并备份）
+ssh <user>@<cloud-host> "cd ~/buildcloud && source docker/.env && \
+  docker exec -i -e MYSQL_PWD=\$MYSQL_ROOT_PASSWORD bc-mysql \
+  mysql -uroot ruoyi-vue-pro < sql/buildcloud/21-xxx.sql"
 
-# SQL 变更
-docker exec -i -e MYSQL_PWD=$MYSQL_ROOT_PASSWORD bc-mysql \
-  mysql -uroot ruoyi-vue-pro < sql/buildcloud/21-xxx.sql
-
-# 配置变更（application.yaml）
-# 需要重启所有受影响的服务
+# 配置变更（application.yaml 走 git，改完按影响面逐个部署）
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh system"
 ```
 
 ### 4.4 更新命令速查表
 
-| 改动类型 | 命令 | 耗时 |
+| 改动类型 | 脚本 | 耗时 |
 | --- | --- | --- |
-| Java 代码 | `git pull` + `mvn -pl <module> -am package` + 重启 | 3-5 min |
-| 前端代码 | `git pull` + `pnpm build:prod` | 2-3 min |
-| SQL | `git pull` + `mysql < xxx.sql` | 10 s |
-| 加新依赖（pom.xml） | 全量 `mvn clean package` | 10-12 min |
-| 回滚到上个版本 | `git reset --hard HEAD~1` + 重新编译 | 5 min |
+| Java 代码 | `dev-deploy.sh <服务>` | 2-4 min |
+| 前端代码 | `deploy-frontend.sh` | 1-2 min |
+| SQL | `mysql < xxx.sql`（+ 备份） | 10 s |
+| 加新依赖 / 新模块（pom.xml） | `dev-deploy.sh all` | 10-12 min |
+| 回滚到上一个版本 | `dev-deploy.sh <服务> --rollback` 或本地 `git revert` 后再部署 | 1 min / 3 min |
+| 全量重启 | `start-services.sh --restart` | 3-4 min |
 
 ---
 
@@ -637,7 +541,7 @@ docker exec -i -e MYSQL_PWD=$MYSQL_ROOT_PASSWORD bc-mysql \
 
 | 角色 | 机器 | 说明 |
 | --- | --- | --- |
-| **服务端** | 云服务器 43.139.148.109 | 只跑业务，不跑压测 |
+| **服务端** | 云服务器 `<cloud-host>` | 只跑业务，不跑压测 |
 | **压测机** | **本地 Windows** | 不跑任何服务，只发请求 |
 
 **这样压测机有完整 4核/16G 可用，不与服务端争抢。**
@@ -671,7 +575,7 @@ $env:JAVA_HOME='D:\project\tools\jdk-17.0.21.1+2'
 & "$env:JAVA_HOME\bin\javac.exe" -encoding UTF-8 -d "$env:TEMP\bcperf" scripts\perf\PerfRunner.java
 
 # 2. 登录拿 token（从公网）
-$login = curl.exe -s -X POST "http://43.139.148.109/admin-api/system/auth/login" `
+$login = curl.exe -s -X POST "http://<cloud-host>/admin-api/system/auth/login" `
   -H "tenant-id: 1" -H "Content-Type: application/json" `
   --data '{"username":"admin","password":"admin123"}' | ConvertFrom-Json
 $token = $login.data.accessToken
@@ -681,7 +585,7 @@ $token = $login.data.accessToken
 
 # 4. 压测
 & "$env:JAVA_HOME\bin\java.exe" -cp "$env:TEMP\bcperf" com.buildcloud.perf.PerfRunner `
-  --url http://43.139.148.109/admin-api `
+  --url http://<cloud-host>/admin-api `
   --token $token --ids "$env:TEMP\bc-ids.txt" `
   --concurrency 100 --seconds 20 --label "云端-V1"
 ```
@@ -809,17 +713,28 @@ echo "$(date '+%Y-%m-%d %H:%M') deployed $(git rev-parse --short HEAD)" >> deplo
 
 ### 7.2 回滚
 
+**后端（产物级，最快）**：
+
 ```bash
-cd ~/buildcloud
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material --rollback"
+```
 
-# 1. 回到上一个版本
-git reset --hard HEAD~1
-# 或指定版本
-git reset --hard <commit-hash>
+原理：`dev-deploy.sh` 每次部署前把现网 jar 复制为 `<jar>.prev`，回滚即用 `.prev` 覆盖 jar 并重启。
+只还原产物，服务器源码仍是 `main` 最新版——要彻底回退，先在本地 `git revert`（**云端禁止 `git reset`/改写历史**，R-3），再正常部署一次。
 
-# 2. 重新编译并重启
-mvn -B -ntp -DskipTests -pl <module> -am package
-# 按 §4.1 重启服务
+**前端**：
+
+```bash
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/deploy-frontend.sh --rollback"
+```
+
+**用 commit 回退（彻底）**：
+
+```bash
+# 本地
+git revert <bad-commit> && git push origin main
+# 云端
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh <服务>"
 ```
 
 ### 7.3 数据库回滚
@@ -850,12 +765,16 @@ docker exec -e MYSQL_PWD=$MYSQL_ROOT_PASSWORD bc-mysql \
 │   └── buildcloud/               # 业务表（按序导入）
 ├── buildcloud-module-*/      # 自研模块
 ├── yudao-*/                  # 基座模块
-├── yudao-ui/yudao-ui-admin-vue3/
-│   └── dist/                 # 前端构建产物
-├── logs/                     # 服务日志
+├── yudao-ui/yudao-ui-admin-vue3/   # 前端源码（构建产物在 dist-prod/，不入库）
+├── frontend-dist/            # 前端发布目录（Nginx root，不入库，带 .bak 备份）
+├── logs/                     # 服务日志（<服务>.out.log，不入库）
 ├── scripts/
-│   ├── start-all.sh          # 启动全部服务
-│   └── check-health.sh       # 健康检查
+│   ├── services.conf         # 服务清单：模块/端口/堆/探活路径（唯一事实来源）
+│   ├── deploy-frontend.sh    # 前端发布 + 回滚
+│   ├── dev-deploy.sh         # 后端编译 + 备份 + 重启 + 探活 + 回滚
+│   ├── start-services.sh     # 服务启停（all/单服务/--stop/--status/--restart）
+│   ├── check-health.sh       # 健康检查（按响应体 code 判定）
+│   └── diag-server.sh        # 服务器内存/端口/Docker 快照
 └── deploy-history.log        # 部署记录
 ```
 
@@ -872,7 +791,7 @@ docker exec -e MYSQL_PWD=$MYSQL_ROOT_PASSWORD bc-mysql \
 - [ ] 8 个中间件全部 healthy
 - [ ] 数据库表已导入（菜单 275 条）
 - [ ] 后端已编译（8 个 jar 存在）
-- [ ] `start-all.sh` 已配置 384M 堆
+- [ ] `scripts/services.conf` 中的分级堆已按机器内存确认
 - [ ] 8 个服务全部启动成功
 - [ ] 健康检查全绿
 - [ ] 前端已构建并配置 Nginx
@@ -908,3 +827,4 @@ docker exec -e MYSQL_PWD=$MYSQL_ROOT_PASSWORD bc-mysql \
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
 | v1.0 | 2026-12-03 | 首版：完整部署流程（初始化/首次部署/日常更新/压测/排查/回滚） |
+| v1.1 | 2026-12-04 | 与 AGENTS.md §5.2 对齐：§3.9 前端改为 `deploy-frontend.sh`（删除本地构建+scp 方式）；§4 改为脚本驱动并补后端 jar 回滚；§7.2 回滚补产物级方案且明确云端禁 `git reset`；§8 目录结构与脚本清单同步（新增 `services.conf`）；真实公网 IP 替换为 `<cloud-host>` 占位（R-1） |

@@ -545,36 +545,21 @@ git push（只传 diff，几十 KB）
 ### 7.3 具体命令
 
 **本地（DSH 执行）**：
+
 ```powershell
 # 1. 改完代码后提交
 git add -A && git commit -m "feat: xxx" && git push origin main
 
-# 2. 触发云端部署（一条 SSH 命令）
-ssh ubuntu@43.139.148.109 "cd ~/buildcloud && git pull && \
-  mvn -B -ntp -DskipTests -pl buildcloud-module-material/buildcloud-module-material-server -am package && \
-  pkill -f buildcloud-module-material-server.jar && sleep 3 && \
-  bash scripts/start-one.sh material"
+# 2. 触发云端部署（一条 SSH 命令，脚本负责 拉码→编译→备份 jar→重启→探活）
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material"
+
+# 3. 失败回滚
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material --rollback"
 ```
 
-**或者更简单——写个部署脚本**：
-
-```bash
-# 服务器上 ~/buildcloud/scripts/deploy.sh
-#!/bin/bash
-MODULE=$1
-cd ~/buildcloud
-git pull || exit 1
-mvn -B -ntp -DskipTests -pl "$MODULE" -am package || exit 1
-name=$(basename "$MODULE")
-pkill -f "${name}.jar"
-sleep 3
-bash scripts/start-one.sh "${name#buildcloud-module-}"
-```
-
-**本地一条命令搞定**：
-```powershell
-ssh ubuntu@43.139.148.109 "bash ~/buildcloud/scripts/deploy.sh buildcloud-module-material/buildcloud-module-material-server"
-```
+> 早期（v1.0）本节写过一个 `scripts/deploy.sh` / `start-one.sh` 的示例实现，**从未落地且已过时**：
+> 正式脚本是 `scripts/dev-deploy.sh` + `scripts/start-services.sh`，参数表见 `scripts/services.conf`。
+> 禁止再手工拼接 `git pull && mvn && pkill && nohup` 一条龙的命令串（会漏掉 jar 备份与探活口径）。
 
 ### 7.4 各环节耗时
 
@@ -667,14 +652,16 @@ pkill -f buildcloud-module-project-server.jar
 
 ```bash
 # 本地 DSH 执行
-ssh ubuntu@43.139.148.109 "bash ~/buildcloud/scripts/dev-deploy.sh material"
+ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/dev-deploy.sh material"
 ```
 
 **它做四件事**：
 1. `git fetch` + `git pull`（有更新才拉，只传 diff）
 2. `mvn -pl <module> -am package`（增量编译）
 3. 重启目标服务（保留正确的 JVM 参数）
-4. 健康检查（服务端口 + 登录链路）
+4. 探活（调 `check-health.sh <模块>`，按**响应体**判定：网关 code=0 / 服务 401·403 或含 code 的 JSON）
+
+回滚：`bash ~/buildcloud/scripts/dev-deploy.sh <模块> --rollback`（用部署前备份的 `<jar>.prev` 还原产物）。
 
 ### 9.3.2 实测耗时
 
@@ -692,14 +679,16 @@ ssh ubuntu@43.139.148.109 "bash ~/buildcloud/scripts/dev-deploy.sh material"
     ↓
 git commit + push（几 KB）
     ↓
-ssh + dev-deploy.sh <module>（37 秒）
+ssh + dev-deploy.sh <module>（实测 project 37 秒 / infra 34 秒）
     ↓
-浏览器验证 http://43.139.148.109/
+浏览器验证 http://<cloud-host>/
 ```
 
 **本地内存占用：只有 DSH 本身（约 500MB）**，不再需要跑任何 Java 服务。
 
 ### 9.3.4 各模块参数映射
+
+> 以下为 `scripts/services.conf` 的快照，**以该文件为准**；改端口或堆只需改文件，无需改脚本。
 
 | 参数 | 模块路径 | 端口 | 堆 |
 | --- | --- | --- | --- |
@@ -721,3 +710,4 @@ ssh + dev-deploy.sh <module>（37 秒）
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
 | v1.0 | 2026-12-03 | 首版：实测基线（堆利用率 24-38%）、4 档内存方案、压测极限（50 并发最优/100 崩溃）、瓶颈定位（CPU 超载 2.3 倍） |
+| v1.1 | 2026-12-04 | §7.3 删除过时的 deploy.sh/start-one.sh 示例，改为 `dev-deploy.sh`（含回滚）；§9.3 探活口径改为响应体判定并补回滚命令；真实公网 IP 替换为 `<cloud-host>` 占位（R-1） |
