@@ -220,9 +220,9 @@ java -jar xxx-server.jar --server.address=127.0.0.1
 **后果**：
 ```
 服务实际监听：127.0.0.1:48082（只有本机）
-Nacos 注册地址：10.1.0.17:48082（内网 IP，因为 Spring Cloud 取的是网卡 IP）
+Nacos 注册地址：<服务器内网IP>:48082（内网 IP，因为 Spring Cloud 取的是网卡 IP）
                 ↓
-其他服务从 Nacos 拿到 10.1.0.17:48082 去连
+其他服务从 Nacos 拿到 <服务器内网IP>:48082 去连
                 ↓
 Connection refused（因为 48082 只监听了 127.0.0.1）
 ```
@@ -235,7 +235,7 @@ java.net.ConnectException: Connection refused
 
 # 定位：
 curl -s "http://127.0.0.1:8848/nacos/v1/ns/instance/list?serviceName=infra-server" | grep '"ip"'
-# → "ip":"10.1.0.17"    ← 注册的是内网 IP
+# → "ip":"<服务器内网IP>"    ← 注册的是内网 IP
 
 ss -tln | grep 48082
 # → LISTEN [::ffff:127.0.0.1]:48082    ← 实际只监听回环
