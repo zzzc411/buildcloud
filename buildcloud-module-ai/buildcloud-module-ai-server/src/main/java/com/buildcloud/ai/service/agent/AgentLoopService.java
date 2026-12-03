@@ -52,30 +52,34 @@ public class AgentLoopService {
     private final ObjectMapper objectMapper;
     /** 记忆服务（P3）；为 null 时不使用记忆（如单测场景） */
     private final com.buildcloud.ai.service.memory.MemoryService memoryService;
+    /** 上下文压缩器（P4）；为 null 时不压缩 */
+    private final com.buildcloud.ai.service.memory.ContextCompressor contextCompressor;
 
     /**
      * 完整构造器（Spring 用）
      *
-     * <p>注意：本类有 2 个构造器，必须给 Spring 用的这个标注 {@code @Autowired}，
+     * <p>注意：本类有多个构造器，必须给 Spring 用的这个标注 {@code @Autowired}，
      * 否则 Spring 会退化为「找无参构造器」→ {@code NoSuchMethodException}
      * （这个坑在 W8 的 DocumentVectorizeService 上踩过，见 lessons-learned L2-36）。</p>
      */
     @org.springframework.beans.factory.annotation.Autowired
     public AgentLoopService(ChatService chatService, ToolRegistry toolRegistry,
                             ObjectMapper objectMapper,
-                            com.buildcloud.ai.service.memory.MemoryService memoryService) {
+                            com.buildcloud.ai.service.memory.MemoryService memoryService,
+                            com.buildcloud.ai.service.memory.ContextCompressor contextCompressor) {
         this.chatService = chatService;
         this.toolRegistry = toolRegistry;
         this.objectMapper = objectMapper;
         this.memoryService = memoryService;
+        this.contextCompressor = contextCompressor;
     }
 
     /**
-     * 简化构造器（单测用：不带记忆）
+     * 简化构造器（单测用：不带记忆与压缩）
      */
     public AgentLoopService(ChatService chatService, ToolRegistry toolRegistry,
                             ObjectMapper objectMapper) {
-        this(chatService, toolRegistry, objectMapper, null);
+        this(chatService, toolRegistry, objectMapper, null, null);
     }
 
     /**
@@ -126,6 +130,25 @@ public class AgentLoopService {
 
         messages.add(ChatService.ChatMessage.user(question));
 
+        // ---------- 上下文压缩（P4）----------
+        // 在首次调模型前检查 token 预算：超阈值就先摘要/裁剪，避免打满窗口
+        CompressInfo compressInfo = null;
+        if (contextCompressor != null) {
+            try {
+                com.buildcloud.ai.service.memory.ContextCompressor.CompressResult cr =
+                        contextCompressor.compress(messages);
+                if (cr.compressed) {
+                    messages = new ArrayList<>(cr.messages);
+                    compressInfo = new CompressInfo(cr.level, cr.beforeTokens, cr.afterTokens);
+                    log.info("[agent][上下文已压缩 {} {}→{} tokens] traceId={}",
+                            cr.level, cr.beforeTokens, cr.afterTokens, traceId);
+                }
+            } catch (Exception e) {
+                // 压缩失败不该阻断问答：继续用原消息（最多是超限风险）
+                log.warn("[agent][上下文压缩失败，继续用原消息] traceId={}", traceId, e);
+            }
+        }
+
         List<String> toolDefs = toolRegistry.toolDefinitions();
         Tool.ToolContext toolContext = Tool.ToolContext.of(tenantId);
 
@@ -153,7 +176,7 @@ public class AgentLoopService {
                     }
                     log.info("[agent][结束] traceId={} 迭代={} 有最终回答", traceId, iteration);
                     return buildResult(content, traceId, iteration, totalPromptTokens,
-                            totalCompletionTokens, toolLogs, start, false);
+                            totalCompletionTokens, toolLogs, start, false, compressInfo);
                 }
 
                 // ---------- 边界2：执行工具 ----------
@@ -184,14 +207,14 @@ public class AgentLoopService {
             log.warn("[agent][达到迭代上限] traceId={} iterations={}", traceId, MAX_ITERATIONS);
             return buildResult("已尽力检索，但问题可能需要更多信息才能准确回答。"
                             + "请补充细节或换个问法。", traceId, iteration, totalPromptTokens,
-                    totalCompletionTokens, toolLogs, start, true);
+                    totalCompletionTokens, toolLogs, start, true, compressInfo);
 
         } catch (Exception e) {
             // ---------- 边界4：全链路兜底 ----------
             log.error("[agent][异常兜底] traceId={}", traceId, e);
             return buildResult("处理过程中出现异常，未能完成回答。原因：" + e.getMessage(),
                     traceId, iteration, totalPromptTokens, totalCompletionTokens,
-                    toolLogs, start, true);
+                    toolLogs, start, true, compressInfo);
         }
     }
 
@@ -220,7 +243,8 @@ public class AgentLoopService {
 
     private AgentResult buildResult(String content, String traceId, int iteration,
                                     int promptTokens, int completionTokens,
-                                    List<ToolInvocationLog> toolLogs, long start, boolean degraded) {
+                                    List<ToolInvocationLog> toolLogs, long start, boolean degraded,
+                                    CompressInfo compressInfo) {
         AgentResult r = new AgentResult();
         r.setContent(content);
         r.setTraceId(traceId);
@@ -278,9 +302,28 @@ public class AgentLoopService {
         private boolean degraded;
         private long latencyMs;
         private List<ToolInvocationLog> toolLogs;
+        /** 上下文压缩信息（P4，未压缩时为 null） */
+        private CompressInfo compressInfo;
 
         public int totalTokens() {
             return promptTokens + completionTokens;
         }
+    }
+
+    /**
+     * 上下文压缩信息（P4）
+     *
+     * <p>暴露给调用方是为了可观测：能知道本次问答是否触发了摘要，
+     * 以及压缩前后的 token 变化。</p>
+     */
+    @lombok.Data
+    @lombok.AllArgsConstructor
+    public static class CompressInfo {
+        /** 压缩级别：llm-summary / hard-trim / llm-summary+trim */
+        private String level;
+        /** 压缩前 token */
+        private int beforeTokens;
+        /** 压缩后 token */
+        private int afterTokens;
     }
 }
