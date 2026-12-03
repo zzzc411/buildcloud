@@ -42,7 +42,8 @@
   </ContentWrap>
 
   <ContentWrap title="库存流水（最近变更）">
-    <el-table v-loading="logLoading" :data="logList" size="small">
+    <el-empty v-if="logHint" :description="logHint" :image-size="72" />
+    <el-table v-else v-loading="logLoading" :data="logList" size="small">
       <el-table-column label="业务类型" align="center" min-width="110">
         <template #default="scope">
           <el-tag :type="getBizTypeTag(scope.row.bizType)" size="small">
@@ -78,6 +79,7 @@ const logLoading = ref(false)
 const reconciling = ref(false)
 const list = ref<MaterialApi.StockVO[]>([])
 const logList = ref<any[]>([])
+const logHint = ref('')
 const total = ref(0)
 
 const queryParams = reactive({
@@ -126,10 +128,25 @@ const getList = async () => {
  * 库存列表看「当前有多少」，流水看「怎么变来的」，是两个不同的关注点。
  */
 const getLogs = async () => {
+  // 流水表 bc_stock_log 按 project_id 分 32 片，后端要求必须带分片键，
+  // 否则会广播全部分片（见错误码 1102120000 STOCK_LOG_SHARDING_KEY_REQUIRED）。
+  // 未填项目 ID 时直接跳过，避免发出必然失败的请求。
+  if (!queryParams.projectId) {
+    logList.value = []
+    logHint.value = '填写项目 ID 后可查看库存流水'
+    return
+  }
   logLoading.value = true
+  logHint.value = ''
   try {
-    const data = await MaterialApi.getStockLogPage({ pageNo: 1, pageSize: 10 })
+    const data = await MaterialApi.getStockLogPage({
+      pageNo: 1,
+      pageSize: 10,
+      projectId: queryParams.projectId
+    })
     logList.value = data.list || []
+  } catch {
+    logList.value = []
   } finally {
     logLoading.value = false
   }
