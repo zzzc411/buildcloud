@@ -216,7 +216,10 @@ echo "════════════════════════�
 if [ $FAIL -eq 0 ]; then
   echo "  ✅ 发布成功  耗时 $((END - START)) 秒  回归 $PASS/$((PASS + FAIL))"
   echo ""
-  echo "  访问地址：http://$(hostname -I | awk '{print $1}')/"
+  # 优先用公网地址（云服务器上 hostname -I 返回的是内网 IP，用户访问不到）
+  PUB_IP=$(curl -s --max-time 3 https://api.ipify.org 2>/dev/null || echo "")
+  [ -z "$PUB_IP" ] && PUB_IP=$(hostname -I | awk '{print $1}')
+  echo "  访问地址：http://${PUB_IP}/"
   echo "  产物文件：$FILE_COUNT 个"
   echo "────────────────────────────────────────────────"
   echo "  回滚命令：bash $0 --rollback"
