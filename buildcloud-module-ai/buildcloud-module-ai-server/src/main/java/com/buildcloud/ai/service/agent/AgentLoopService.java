@@ -50,12 +50,32 @@ public class AgentLoopService {
     private final ChatService chatService;
     private final ToolRegistry toolRegistry;
     private final ObjectMapper objectMapper;
+    /** 记忆服务（P3）；为 null 时不使用记忆（如单测场景） */
+    private final com.buildcloud.ai.service.memory.MemoryService memoryService;
 
+    /**
+     * 完整构造器（Spring 用）
+     *
+     * <p>注意：本类有 2 个构造器，必须给 Spring 用的这个标注 {@code @Autowired}，
+     * 否则 Spring 会退化为「找无参构造器」→ {@code NoSuchMethodException}
+     * （这个坑在 W8 的 DocumentVectorizeService 上踩过，见 lessons-learned L2-36）。</p>
+     */
+    @org.springframework.beans.factory.annotation.Autowired
     public AgentLoopService(ChatService chatService, ToolRegistry toolRegistry,
-                            ObjectMapper objectMapper) {
+                            ObjectMapper objectMapper,
+                            com.buildcloud.ai.service.memory.MemoryService memoryService) {
         this.chatService = chatService;
         this.toolRegistry = toolRegistry;
         this.objectMapper = objectMapper;
+        this.memoryService = memoryService;
+    }
+
+    /**
+     * 简化构造器（单测用：不带记忆）
+     */
+    public AgentLoopService(ChatService chatService, ToolRegistry toolRegistry,
+                            ObjectMapper objectMapper) {
+        this(chatService, toolRegistry, objectMapper, null);
     }
 
     /**
@@ -66,13 +86,44 @@ public class AgentLoopService {
      * @return 最终回答
      */
     public AgentResult run(String question, Long tenantId) {
+        return run(question, tenantId, null, null);
+    }
+
+    /**
+     * 执行 Agent 循环（带记忆）
+     *
+     * @param question  用户问题
+     * @param tenantId  租户编号
+     * @param userId    用户编号（用于召回长期记忆；为空则不带记忆）
+     * @param sessionId 会话编号（用于读短期记忆；为空则不带记忆）
+     * @return 最终回答
+     */
+    public AgentResult run(String question, Long tenantId, Long userId, Long sessionId) {
         long start = System.currentTimeMillis();
         String traceId = java.util.UUID.randomUUID().toString();
-        log.info("[agent][开始] traceId={} question={}", traceId, abbreviate(question));
+        log.info("[agent][开始] traceId={} question={} userId={} sessionId={}",
+                traceId, abbreviate(question), userId, sessionId);
 
-        // 组装初始 messages
+        // 组装初始 messages：系统提示词（含长期记忆）+ 短期记忆历史 + 当前问题
         List<ChatService.ChatMessage> messages = new ArrayList<>();
-        messages.add(ChatService.ChatMessage.system(buildSystemPrompt()));
+        messages.add(ChatService.ChatMessage.system(buildSystemPrompt(tenantId, userId)));
+
+        // 短期记忆：最近 N 轮原文（P3）
+        if (memoryService != null && sessionId != null) {
+            List<com.buildcloud.ai.dal.dataobject.session.ChatMessageDO> history =
+                    memoryService.getShortTerm(sessionId);
+            for (com.buildcloud.ai.dal.dataobject.session.ChatMessageDO h : history) {
+                if ("user".equals(h.getRole())) {
+                    messages.add(ChatService.ChatMessage.user(h.getContent()));
+                } else if ("assistant".equals(h.getRole())) {
+                    messages.add(ChatService.ChatMessage.assistant(h.getContent()));
+                }
+            }
+            if (!history.isEmpty()) {
+                log.info("[agent][已加载短期记忆 {} 条] traceId={}", history.size(), traceId);
+            }
+        }
+
         messages.add(ChatService.ChatMessage.user(question));
 
         List<String> toolDefs = toolRegistry.toolDefinitions();
@@ -183,13 +234,22 @@ public class AgentLoopService {
         return r;
     }
 
-    private String buildSystemPrompt() {
-        // P1 用硬编码提示词；P5 做版本化
-        return "你是「筑云」建筑工程项目管理平台的智能助手。你的职责是：\n"
-                + "1. 回答关于建筑工程规范、材料验收、施工管理的问题（优先从知识库检索）；\n"
-                + "2. 当用户询问项目、库存、申领单等业务数据时，使用提供的工具查询数据库，如实返回结果；\n"
-                + "3. 查询不到数据时如实说「未找到」，绝不编造数字；\n"
-                + "4. 回答要简洁、准确，涉及数据的回答要注明来源（工具查询或知识库引用）。";
+    private String buildSystemPrompt(Long tenantId, Long userId) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("你是「筑云」建筑工程项目管理平台的智能助手。你的职责是：\n")
+                .append("1. 回答关于建筑工程规范、材料验收、施工管理的问题；\n")
+                .append("2. 当用户询问项目、库存、申领单等业务数据时，使用提供的工具查询数据库，如实返回结果；\n")
+                .append("3. 查询不到数据时如实说「未找到」，绝不编造数字或凭空推测；\n")
+                .append("4. 回答简洁准确，涉及数据的回答注明来源（工具查询结果或知识库引用）。\n");
+
+        // 长期记忆注入（P3）：把用户的历史偏好/事实拼进提示词
+        if (memoryService != null && userId != null) {
+            String memoryPrompt = memoryService.renderMemoryPrompt(userId);
+            if (memoryPrompt != null && !memoryPrompt.isBlank()) {
+                sb.append(memoryPrompt);
+            }
+        }
+        return sb.toString();
     }
 
     private static String abbreviate(String s) {

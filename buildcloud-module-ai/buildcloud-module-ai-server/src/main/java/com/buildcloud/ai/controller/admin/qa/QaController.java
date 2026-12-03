@@ -68,6 +68,9 @@ public class QaController {
     @Resource
     private ChatSessionService chatSessionService;
 
+    @Resource
+    private com.buildcloud.ai.service.memory.MemoryService memoryService;
+
     @PostMapping("/ask")
     @Operation(summary = "知识库问答", description = "检索知识库并生成带引用的回答（支持多轮会话）")
     public CommonResult<QaAskRespVO> ask(@Valid @RequestBody QaAskReqVO reqVO) {
@@ -142,6 +145,13 @@ public class QaController {
                     resp.getModel());
         } catch (Exception e) {
             log.error("[ask][会话落库失败 sessionId={}（不影响本次回答）]", session.getId(), e);
+        }
+
+        // ---------- 短期记忆缓存（P3）：Redis 存最近 N 轮原文 ----------
+        try {
+            memoryService.cacheShortTerm(session.getId(), reqVO.getQuestion(), resp.getContent());
+        } catch (Exception e) {
+            log.warn("[ask][短期记忆缓存失败 sessionId={}（不影响本次回答）]", session.getId(), e);
         }
 
         return success(resp);
@@ -225,6 +235,53 @@ public class QaController {
             result.add(vo);
         }
         return success(result);
+    }
+
+    /**
+     * 我的长期记忆（P3）
+     *
+     * <p>前端可展示「AI 记得你什么」，让记忆机制对用户透明。</p>
+     */
+    @GetMapping("/memory/list")
+    @Operation(summary = "我的长期记忆")
+    public CommonResult<List<MemoryVO>> listMemories() {
+        Long userId = resolveUserId();
+        List<MemoryVO> result = new ArrayList<>();
+        for (com.buildcloud.ai.dal.dataobject.memory.AiMemoryDO m : memoryService.listMemories(userId)) {
+            MemoryVO vo = new MemoryVO();
+            vo.setId(m.getId());
+            vo.setMemoryKey(m.getMemoryKey());
+            vo.setMemoryValue(m.getMemoryValue());
+            vo.setMemoryType(m.getMemoryType());
+            vo.setImportance(m.getImportance());
+            vo.setHitCount(m.getHitCount());
+            vo.setVersion(m.getVersion());
+            vo.setUpdateTime(m.getUpdateTime());
+            result.add(vo);
+        }
+        return success(result);
+    }
+
+    /** 长期记忆 VO */
+    @Schema(description = "长期记忆")
+    @lombok.Data
+    public static class MemoryVO {
+        @Schema(description = "编号")
+        private Long id;
+        @Schema(description = "记忆键")
+        private String memoryKey;
+        @Schema(description = "内容")
+        private String memoryValue;
+        @Schema(description = "类型")
+        private String memoryType;
+        @Schema(description = "重要性分")
+        private Integer importance;
+        @Schema(description = "命中次数")
+        private Integer hitCount;
+        @Schema(description = "版本")
+        private Integer version;
+        @Schema(description = "更新时间")
+        private java.time.LocalDateTime updateTime;
     }
 
     private static String abbreviate(String s) {
