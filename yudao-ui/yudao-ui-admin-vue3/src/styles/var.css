@@ -49,7 +49,7 @@
   --tags-view-height: 38px;
   /* header start */
 
-  /* tab menu start：展开宽度即上游一级导航栏宽度，收起 30px 为芋道保留 */
+  /* tab menu start：展开宽度即上游一级导航栏宽度，收起 30px 为收起态保留 */
   --tab-menu-max-width: var(--layout-rail-width);
 
   --tab-menu-min-width: 30px;
