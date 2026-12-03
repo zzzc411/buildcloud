@@ -210,3 +210,45 @@ SQL: SELECT ... ssl_enable, starttls_enable, timeout, ... FROM system_mail_accou
 3. 【中】清理 3 个指向不存在组件的菜单 —— 需确认是否保留
 4. 【中】启动 report / bpm 服务（内存允许）
 5. 【低】排查配置分页 973ms
+
+---
+
+## 7. 修复记录（2026-12-04 01:45 复测）
+
+### 7.1 已修复项
+
+| # | 问题 | 根因 | 修复 | 验证 |
+| --- | --- | --- | --- | --- |
+| 1 | 邮箱账号 500 / 530ms | `system_mail_account` 缺 `timeout` 列 | 线上 `ALTER TABLE` 补列 + 种子 SQL 同步 | **code=0 / 55ms** |
+| 2 | 收付款计划 404 | 前端调 `contract-payment-plan/page` | 改为 `contract/payment-plan/page` | code=0 / 75ms |
+| 3 | 库存查询 404 | 前端调 `stock-log/page` | 改为 `stock/stock-log/page` | code=0 / 89ms |
+| 4 | 物料分类 404 | 前端调 `material-category/list` | 改为 `category/list` | code=0 / 46ms |
+| 5 | 物料分类删除 404 | 前端调 `material-category/delete` | 改为 `category/delete` | — |
+| 6 | 报表看板 404 | 前端调 `report-job/page` | 改为 `report/job/page` | 路径已通，服务未启动故 503 |
+| 7 | 库存对账 404 | 前端调 `stock-reconcile/trigger` | 改为 `stock/reconcile/trigger` | — |
+| 8 | 申领删除 404 | 后端从未实现 `/requisition/delete`（申领单只能作废） | 改为 `cancelRequisition` → `/requisition/cancel`，按钮文案「删除」→「作废」 | code=0 / 182ms |
+| 9 | 库存流水 code=1102120000 | 流水表按 `project_id` 分 32 片，前端未传分片键 | 未填项目 ID 时跳过请求并提示，填了才查询 | code=0 / 89ms |
+
+### 7.2 复测结果（浏览器逐菜单点击，2026-12-04 01:45）
+
+| 菜单 | 结果 | 最慢接口 |
+| --- | --- | --- |
+| 项目台账 | ✅ OK | 94 ms |
+| 合同管理 | ✅ OK | 60 ms |
+| 收付款计划 | ✅ OK（原 404） | 75 ms |
+| 申领管理 | ✅ OK | 182 ms |
+| 库存查询 | ✅ OK（原 404 + 1102120000） | 89 ms |
+| 物料管理 | ✅ OK | 58 ms |
+| 供应商管理 | ✅ OK | 63 ms |
+| 物料分类 | ✅ OK（原 404） | 46 ms |
+| 报表看板 | ⚠️ 503（路径已修复，仅服务未启动） | 60 ms |
+
+**修复后：9 个自研菜单中 8 个完全正常，剩余 1 个仅因 report 服务未启动。**
+
+### 7.3 仍未处理
+
+| 项 | 说明 |
+| --- | --- |
+| report / bpm 未启动 | 服务未运行，需按内存预算启动 |
+| 3 个菜单指向不存在组件 | 代码生成 `infra/codegen/index`、API 接口 `infra/swagger/index`、流程模型 `bpm/model/index`，对应目录已随模块裁剪删除，需确认是否保留菜单 |
+| 配置分页 973ms | 性能问题，建议排查索引 |
