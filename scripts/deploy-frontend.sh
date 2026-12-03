@@ -217,7 +217,14 @@ if [ $FAIL -eq 0 ]; then
   echo "  ✅ 发布成功  耗时 $((END - START)) 秒  回归 $PASS/$((PASS + FAIL))"
   echo ""
   # 优先用公网地址（云服务器上 hostname -I 返回的是内网 IP，用户访问不到）
-  PUB_IP=$(curl -s --max-time 3 https://api.ipify.org 2>/dev/null || echo "")
+  # 来源优先级：环境变量 > deploy.conf > 外网探测 > 内网 IP 兜底
+  PUB_IP="${BUILDCLOUD_PUBLIC_HOST:-}"
+  if [ -z "$PUB_IP" ] && [ -f "$BASE/deploy.conf" ]; then
+    PUB_IP=$(grep -E '^PUBLIC_HOST=' "$BASE/deploy.conf" | tail -1 | cut -d= -f2- | tr -d '"'"'"' ')
+  fi
+  if [ -z "$PUB_IP" ]; then
+    PUB_IP=$(curl -s --max-time 3 https://api.ipify.org 2>/dev/null || true)
+  fi
   [ -z "$PUB_IP" ] && PUB_IP=$(hostname -I | awk '{print $1}')
   echo "  访问地址：http://${PUB_IP}/"
   echo "  产物文件：$FILE_COUNT 个"
