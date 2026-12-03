@@ -118,3 +118,4 @@ docs/
 | `decisions/007-shardingsphere-jdbc-stock-log.md` | 2026-11-30 | 生效 | ADR-007：引入 ShardingSphere-JDBC 5.5.3 但**不接管主数据源**；ANTLR 运行时仲裁 4.13.2 |
 | `archive/spec-v0.9-raw.md` | 2026-11-24 | 归档 | spec v0.9 原稿 |
 | `archive/buildcloud-spec-v1.0.md` | 2026-11-24 | 归档 | spec v1.0（被 v1.1 取代） |
+| [jvm-memory-perf-analysis.md](ops/jvm-memory-perf-analysis.md) | JVM 内存分配与性能瓶颈分析（4档方案/压测极限/限流器发现） |
