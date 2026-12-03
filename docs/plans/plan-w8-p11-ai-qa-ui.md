@@ -103,3 +103,7 @@
 | 日期 | 内容 |
 | --- | --- |
 | 2026-12-03 | 计划创建。查明三个缺口：无 REST 接口、向量库空、前端页面缺失 |
+| 2026-12-03 | **P1 完成**：新增 `QaController`（`/qa/ask`）+ `DocController`（分页/上传/删除）。首个坑：`DocumentVectorizeService` 双构造器 → Spring 报 `No default constructor found`，加 `@Autowired` 修复 |
+| 2026-12-03 | **P2 完成**：发现向量表建在 `buildcloud` 库，而服务连的是 **`buildcloud_ai`** → 在正确库建表后导入成功（2 chunks） |
+| 2026-12-03 | **P3 完成**：AI 问答页（三栏布局 / 引用卡 / 检索详情面板）。修复 12 处历史类型错误（ProjectVO 字段名、goBack、DICT_TYPE.PROJECT_TYPE 等） |
+| 2026-12-03 | **P4 完成**：`deploy-frontend.sh` 发布成功，回归 5/5；公网问答实测 `code=0`、引用 2 个、耗时 651ms |

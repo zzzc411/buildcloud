@@ -98,7 +98,7 @@ echo ""
 echo "向量库统计："
 source "$PWD/docker/.env" 2>/dev/null
 docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" bc-postgres \
-  psql -U buildcloud -d buildcloud -t -c \
+  psql -U buildcloud -d buildcloud_ai -t -c \
   "SELECT CONCAT('  chunk 总数: ', COUNT(*)) FROM bc_ai_chunk;" 2>/dev/null | head -1
 
 echo ""
