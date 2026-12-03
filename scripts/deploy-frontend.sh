@@ -216,11 +216,18 @@ echo "════════════════════════�
 if [ $FAIL -eq 0 ]; then
   echo "  ✅ 发布成功  耗时 $((END - START)) 秒  回归 $PASS/$((PASS + FAIL))"
   echo ""
-  # 优先用公网地址（云服务器上 hostname -I 返回的是内网 IP，用户访问不到）
-  # 来源优先级：环境变量 > deploy.conf > 外网探测 > 内网 IP 兜底
+  # 访问地址来源优先级：环境变量 > deploy.conf > 外网探测 > 内网 IP 兜底
+  # 云服务器上 hostname -I 返回内网 IP，用户访问不到，必须优先取公网
   PUB_IP="${BUILDCLOUD_PUBLIC_HOST:-}"
-  if [ -z "$PUB_IP" ] && [ -f "$BASE/deploy.conf" ]; then
-    PUB_IP=$(grep -E '^PUBLIC_HOST=' "$BASE/deploy.conf" | tail -1 | cut -d= -f2- | tr -d '"'"'"' ')
+
+  read_conf_host() {
+    [ -f "$BASE/deploy.conf" ] || return 0
+    sed -n 's/^[[:space:]]*PUBLIC_HOST[[:space:]]*=[[:space:]]*//p' "$BASE/deploy.conf" \
+      | tail -1 | sed 's/[[:space:]"'\'']//g'
+  }
+
+  if [ -z "$PUB_IP" ]; then
+    PUB_IP=$(read_conf_host)
   fi
   if [ -z "$PUB_IP" ]; then
     PUB_IP=$(curl -s --max-time 3 https://api.ipify.org 2>/dev/null || true)
