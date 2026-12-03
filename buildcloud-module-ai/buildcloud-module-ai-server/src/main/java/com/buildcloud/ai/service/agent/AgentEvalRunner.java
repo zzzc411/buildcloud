@@ -192,7 +192,15 @@ public class AgentEvalRunner {
         report.misuseRate = noToolCases == 0 ? 0 : (double) misuseCount / noToolCases;
 
         report.byLevel = byLevel;
-        report.promptVersion = results.isEmpty() ? null : results.get(0).promptVersion;
+        // 提示词版本：优先取第一条用例的结果；若为空（如 mock 模型）则标 unknown
+        String version = null;
+        for (CaseResult r : results) {
+            if (r.promptVersion != null && !r.promptVersion.isBlank()) {
+                version = r.promptVersion;
+                break;
+            }
+        }
+        report.promptVersion = version == null ? "unknown" : version;
         return report;
     }
 

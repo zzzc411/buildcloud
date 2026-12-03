@@ -35,9 +35,12 @@ public class QueryMaterialStockTool implements Tool {
 
     @Override
     public String description() {
-        return "查询某项目下某物料的当前库存（可用数量 available_qty 和锁定数量 locked_qty）。"
-                + "当用户问「库存」「还剩多少」「有没有货」「锁定多少」时使用。"
-                + "必须提供项目ID（projectId），可选物料ID（materialId，不传则返回该项目全部物料库存）。";
+        return "查询项目库存：返回某项目下物料的可用数量（available_qty）和锁定数量（locked_qty）。\n"
+                + "【何时使用】用户提到「库存」「还剩多少」「有没有货」「锁定多少」时**立即调用本工具**。\n"
+                + "【重要】只要问题里出现了项目ID数字（如「项目 8001」「8001 项目」），"
+                + "就直接把该数字作为 projectId 调用本工具，**不要先去查项目是否存在**。\n"
+                + "【参数】projectId 必填；materialId 可选（不传则返回该项目全部物料库存）。\n"
+                + "【不要】用本工具查项目基本信息（那是 query_project 的职责）。";
     }
 
     @Override
