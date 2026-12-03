@@ -120,3 +120,4 @@ docs/
 | `archive/buildcloud-spec-v1.0.md` | 2026-11-24 | 归档 | spec v1.0（被 v1.1 取代） |
 | [jvm-memory-perf-analysis.md](ops/jvm-memory-perf-analysis.md) | JVM 内存分配与性能瓶颈分析（4档方案/压测极限/限流器发现） |
 | [ai-agent-research.md](research/ai-agent-research.md) | Agent 化研究：结构化数据工具调用 + Spring AI 2.1 评估 |
+| [plan-w8-p12-ai-agent-loop.md](plans/plan-w8-p12-ai-agent-loop.md) | AI 助手 Agent 化改造（单智能体循环+记忆+摘要+兜底） |

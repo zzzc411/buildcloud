@@ -104,3 +104,4 @@ spec v1.2（范围与排期唯一依据）
 | W6 | consistency-report | ✅ 已完成 | 5/5 | Seata AT + 分片32片 + 异步报表 + 设计文档4份 + 压测(2个P0修复+MQ事务消息闭环)；592 tests |
 | W7 | ai-rag | ✅ 已完成 | 5/5 | pgvector + Tika + 千问embedding + qwen-flash；混合检索(RRF加权)+拒答+引用溯源；**20题评测100%**；75 tests |
 | W8 | final-deploy | ⬜ 未开始 | 0/5 | P1/P2/P4∥ |
+| w8-p12-ai-agent-loop | AI 助手 Agent 化 | 规划中 | 2026-12-03 |
