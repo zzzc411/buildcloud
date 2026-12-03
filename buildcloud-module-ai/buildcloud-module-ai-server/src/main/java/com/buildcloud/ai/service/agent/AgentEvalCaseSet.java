@@ -128,11 +128,15 @@ public class AgentEvalCaseSet {
                 "问能力 → 不该调工具"));
 
         // ========== L4：异常输入 ==========
+        // A11 修正说明（W8-P5 实测）：
+        //   原期望「缺 projectId 也要调工具」是**错误的**——projectId 是必填参数，
+        //   模型在缺关键参数时不调用工具、转而追问用户，才是正确行为（避免瞎猜 ID 查出错误数据）。
+        //   实测中模型正是这么做的（实调[]），说明它的判断是对的，是用例写错了。
         cases.add(new AgentCase("A11", "L4",
                 "查一下库存",
-                List.of("query_material_stock"),
+                new ArrayList<>(),
                 null,
-                "缺项目ID → 应调工具但可能需追问项目"));
+                "缺项目ID → 正确行为是不调工具并追问，绝不瞎猜 projectId"));
 
         cases.add(new AgentCase("A12", "L4",
                 "查项目 99999999 的信息",
