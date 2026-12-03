@@ -147,8 +147,15 @@ export default {
     small: 'Small'
   },
   login: {
-    welcome: 'Welcome to the system',
-    message: 'Backstage management system',
+    kicker: 'PROJECT CONTROL',
+    welcome: 'Every project in progress, managed to closeout',
+    message:
+      'Approvals, contracts, materials, reports and the knowledge base live in one place, so payment and requisition trails stay traceable.',
+    scene: {
+      project: 'Schedule',
+      material: 'Materials',
+      report: 'Reports'
+    },
     tenantname: 'TenantName',
     username: 'Username',
     password: 'Password',

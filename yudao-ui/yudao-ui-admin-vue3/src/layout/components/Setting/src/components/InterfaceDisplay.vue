@@ -10,7 +10,7 @@ defineOptions({ name: 'InterfaceDisplay' })
 
 const { t } = useI18n()
 const { getPrefixCls } = useDesign()
-const { setWatermark } = useWatermark()
+const { setWatermark, clear: clearWatermark } = useWatermark()
 const prefixCls = getPrefixCls('interface-display')
 const appStore = useAppStore()
 
@@ -142,9 +142,14 @@ const fixedMenuChange = (show: boolean) => {
   appStore.setFixedMenu(show)
 }
 
-// 设置水印
+// 设置水印：留空即清除，不保留任何默认水印文字
 const setWater = () => {
-  setWatermark(water.value)
+  const content = (water.value ?? '').trim()
+  if (content) {
+    setWatermark(content)
+  } else {
+    clearWatermark()
+  }
 }
 
 const layout = computed(() => appStore.getLayout)

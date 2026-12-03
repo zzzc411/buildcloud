@@ -21,43 +21,55 @@
       </div>
     </header>
 
-    <!-- 左边的欢迎语 + 装饰场景（装饰节点不进入读屏） -->
+    <!-- 左边的欢迎语 + 施工总平面场景（装饰节点不进入读屏） -->
     <section class="login-visual">
       <div class="visual-copy">
-        <div class="visual-kicker" aria-hidden="true"><span></span>WORKSPACE</div>
+        <div class="visual-kicker" aria-hidden="true">
+          <span></span>{{ t('login.kicker') }}
+        </div>
         <h1>{{ t('login.welcome') }}</h1>
         <p>{{ t('login.message') }}</p>
       </div>
 
-      <div class="workspace-scene" aria-hidden="true">
-        <div class="scene-orbit"></div>
-        <div class="scene-beam scene-beam--cyan"></div>
-        <div class="scene-beam scene-beam--pink"></div>
+      <!--
+        建筑行业专属的视觉：一张概念性的「施工总平面图」。
+        用三条标高线承载项目进度、材料、报表三类真实业务，而非通用仪表盘插图。
+      -->
+      <div class="plan-scene" aria-hidden="true">
+        <div class="plan-grid"></div>
 
-        <div class="scene-window scene-window--main">
-          <div class="window-bar"><i></i><i></i><i></i><span></span></div>
-          <div class="window-body">
-            <div class="window-nav"><i></i><i></i><i></i><i></i></div>
-            <div class="window-content">
-              <span class="content-line content-line--wide"></span>
-              <span class="content-line"></span>
-              <div class="mini-chart"><i></i><i></i><i></i><i></i><i></i></div>
-            </div>
-          </div>
+        <!-- 标高基准线 -->
+        <div class="plan-axis">
+          <span class="axis-mark axis-mark--top"></span>
+          <span class="axis-mark axis-mark--mid"></span>
+          <span class="axis-mark axis-mark--base"></span>
         </div>
 
-        <div class="scene-window scene-window--signal">
-          <span class="signal-label"></span>
-          <span class="signal-value"></span>
-          <div class="signal-line"><i></i></div>
+        <!-- 楼主线段：三段进度，最后一段为进行中 -->
+        <div class="plan-floor plan-floor--one">
+          <span class="floor-label">{{ t('login.scene.project') }}</span>
+          <i class="floor-bar floor-bar--done" style="width: 62%"></i>
+          <i class="floor-bar floor-bar--live" style="width: 24%"></i>
         </div>
 
-        <div class="scene-window scene-window--route">
-          <i></i><span></span><i></i><span></span><i></i>
+        <div class="plan-floor plan-floor--two">
+          <span class="floor-label">{{ t('login.scene.material') }}</span>
+          <i class="floor-bar floor-bar--done" style="width: 81%"></i>
         </div>
 
-        <span class="scene-node scene-node--one"></span>
-        <span class="scene-node scene-node--two"></span>
+        <div class="plan-floor plan-floor--three">
+          <span class="floor-label">{{ t('login.scene.report') }}</span>
+          <i class="floor-bar floor-bar--done" style="width: 46%"></i>
+          <i class="floor-bar floor-bar--live" style="width: 18%"></i>
+        </div>
+
+        <!-- 塔吊：整个场景唯一的「有生命」元素，表示工地正在作业 -->
+        <div class="plan-crane">
+          <span class="crane-mast"></span>
+          <span class="crane-arm"></span>
+          <span class="crane-cable"></span>
+          <span class="crane-hook"></span>
+        </div>
       </div>
     </section>
 
@@ -288,276 +300,169 @@ $prefix-cls: #{$namespace}-login;
   }
 }
 
-.workspace-scene {
+/* ------------------------------- 施工总平面场景 ------------------------------- */
+
+.plan-scene {
   position: relative;
   width: min(560px, 46vw);
-  height: clamp(260px, 34vh, 350px);
+  height: clamp(250px, 32vh, 330px);
   margin-top: clamp(34px, 5vh, 64px);
   flex: none;
-  perspective: 900px;
 }
 
-.scene-orbit {
+/* 场地图纸网格：比页面底纹更密，暗示施工图纸 */
+.plan-grid {
   position: absolute;
-  top: 11%;
-  left: 2%;
-  width: 92%;
-  height: 72%;
-  border: 1px solid rgb(113 211 241 / 20%);
-  border-radius: 50%;
-  transform: rotate(-9deg);
-  box-shadow: 0 0 80px rgb(42 153 218 / 8%);
+  inset: 0;
+  background-image:
+    linear-gradient(rgb(120 180 230 / 14%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(120 180 230 / 14%) 1px, transparent 1px);
+  background-size: 22px 22px;
+  mask-image: linear-gradient(to right, #000 62%, transparent 100%);
+  opacity: 0.7;
 }
 
-.scene-beam {
+/* 左侧标高轴：一条竖线带三个刻度，是建筑图纸的语汇 */
+.plan-axis {
   position: absolute;
-  filter: drop-shadow(0 0 22px currentcolor);
+  top: 6%;
+  left: 0;
+  width: 1px;
+  height: 82%;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    rgb(25 198 223 / 42%) 12%,
+    rgb(25 198 223 / 42%) 88%,
+    transparent
+  );
+}
 
-  &--cyan {
-    top: 2%;
-    right: 18%;
-    width: 125px;
-    height: 255px;
-    color: rgb(25 198 223 / 24%);
-    background: linear-gradient(180deg, rgb(25 198 223 / 38%), rgb(52 126 223 / 4%));
-    transform: rotate(13deg);
-    clip-path: polygon(0 0, 100% 0, 48% 100%);
+.axis-mark {
+  position: absolute;
+  left: -5px;
+  width: 11px;
+  height: 1px;
+  background: rgb(25 198 223 / 62%);
+
+  &--top {
+    top: 0;
   }
 
-  &--pink {
-    top: 14%;
-    right: 40%;
-    width: 88px;
-    height: 185px;
-    color: rgb(223 42 167 / 22%);
-    background: linear-gradient(180deg, rgb(223 42 167 / 35%), rgb(223 42 167 / 3%));
-    transform: rotate(-18deg);
-    clip-path: polygon(0 0, 100% 0, 52% 100%);
+  &--mid {
+    top: 46%;
+  }
+
+  &--base {
+    bottom: 0;
   }
 }
 
-.scene-window {
+/* 每一条楼层线 = 一项真实业务 */
+.plan-floor {
   position: absolute;
-  background: linear-gradient(145deg, rgb(30 43 75 / 91%), rgb(17 27 51 / 88%));
-  border: 1px solid rgb(255 255 255 / 15%);
-  box-shadow: 0 26px 70px rgb(0 5 22 / 34%);
-  backdrop-filter: blur(14px);
-}
-
-.scene-window--main {
-  top: 7%;
-  left: 7%;
-  width: 72%;
-  height: 76%;
-  overflow: hidden;
-  border-radius: 20px;
-  transform: rotateY(6deg) rotateX(2deg);
-  animation: scene-float 7s ease-in-out infinite;
-}
-
-.window-bar {
+  left: clamp(28px, 4vw, 46px);
   display: flex;
-  height: 39px;
-  padding: 0 14px;
-  border-bottom: 1px solid rgb(255 255 255 / 8%);
-  gap: 6px;
   align-items: center;
+  gap: 10px;
+  width: min(430px, 36vw);
+}
 
-  i {
-    width: 6px;
-    height: 6px;
-    background: rgb(255 255 255 / 20%);
-    border-radius: 50%;
+.plan-floor--one {
+  top: 14%;
+  animation: plan-rise 720ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.plan-floor--two {
+  top: 46%;
+  animation: plan-rise 720ms 120ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.plan-floor--three {
+  top: 78%;
+  animation: plan-rise 720ms 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.floor-label {
+  width: 4.6em;
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: 0.02em;
+  color: rgb(198 220 248 / 62%);
+  flex: none;
+}
+
+.floor-bar {
+  height: 6px;
+  border-radius: 99px;
+  flex: none;
+
+  &--done {
+    background: linear-gradient(90deg, rgb(25 198 223 / 78%), rgb(25 198 223 / 26%));
   }
 
-  i:first-child {
-    background: var(--login-pink);
-  }
-
-  span {
-    width: 32%;
-    height: 5px;
-    margin-left: auto;
-    background: rgb(255 255 255 / 8%);
-    border-radius: 99px;
+  &--live {
+    background: linear-gradient(90deg, var(--login-pink), rgb(223 42 167 / 20%));
+    animation: bar-breathe 2.6s ease-in-out infinite;
   }
 }
 
-.window-body {
-  display: grid;
-  height: calc(100% - 39px);
-  grid-template-columns: 22% 1fr;
+/* 塔吊：场景里唯一持续运动的元素，说明工地「正在施工」 */
+.plan-crane {
+  position: absolute;
+  top: 2%;
+  right: 4%;
+  width: 96px;
+  height: 100%;
+  opacity: 0.9;
 }
 
-.window-nav {
-  display: flex;
-  padding: 20px 13px;
-  border-right: 1px solid rgb(255 255 255 / 7%);
-  flex-direction: column;
-  gap: 12px;
-
-  i {
-    width: 75%;
-    height: 5px;
-    background: rgb(255 255 255 / 10%);
-    border-radius: 99px;
-  }
-
-  i:first-child {
-    width: 100%;
-    background: linear-gradient(90deg, var(--login-cyan), rgb(25 198 223 / 20%));
-  }
+.crane-mast {
+  position: absolute;
+  bottom: 20%;
+  left: 26%;
+  width: 2px;
+  height: 52%;
+  background: linear-gradient(180deg, rgb(25 198 223 / 74%), rgb(25 198 223 / 16%));
 }
 
-.window-content {
-  padding: 22px 20px;
+.crane-arm {
+  position: absolute;
+  top: 20%;
+  left: 8%;
+  width: 84%;
+  height: 2px;
+  background: linear-gradient(90deg, var(--login-pink), rgb(25 198 223 / 70%));
+  transform-origin: 26% 50%;
+  animation: crane-swing 14s ease-in-out infinite;
 }
 
-.content-line {
-  display: block;
-  width: 36%;
+.crane-cable,
+.crane-hook {
+  transform-origin: 26% 50%;
+  animation: crane-swing 14s ease-in-out infinite;
+}
+
+.crane-cable {
+  position: absolute;
+  top: 22%;
+  right: 12%;
+  width: 1px;
+  height: 34%;
+  background: rgb(255 255 255 / 34%);
+}
+
+.crane-hook {
+  position: absolute;
+  top: 56%;
+  right: 12%;
+  width: 7px;
   height: 7px;
-  margin-bottom: 9px;
-  background: rgb(255 255 255 / 12%);
-  border-radius: 99px;
-
-  &--wide {
-    width: 62%;
-    background: rgb(255 255 255 / 22%);
-  }
+  border: 1.5px solid var(--login-pink);
+  border-radius: 2px;
 }
 
-.mini-chart {
-  display: flex;
-  height: 47%;
-  padding: 0 3px 8px;
-  margin-top: 20px;
-  border-bottom: 1px solid rgb(255 255 255 / 11%);
-  gap: 8px;
-  align-items: end;
-
-  i {
-    height: 35%;
-    background: linear-gradient(180deg, var(--login-cyan), rgb(52 126 223 / 28%));
-    border-radius: 5px 5px 1px 1px;
-    flex: 1;
-  }
-
-  i:nth-child(2) {
-    height: 66%;
-  }
-
-  i:nth-child(3) {
-    height: 48%;
-    background: linear-gradient(180deg, var(--login-pink), rgb(223 42 167 / 24%));
-  }
-
-  i:nth-child(4) {
-    height: 84%;
-  }
-
-  i:nth-child(5) {
-    height: 61%;
-  }
-}
-
-// 信号卡片只保留抽象线条，不展示任何文字指标
-.scene-window--signal {
-  right: 0;
-  bottom: 4%;
-  width: 31%;
-  padding: 17px 18px;
-  border-radius: 16px;
-  animation: scene-float 6s 0.8s ease-in-out infinite reverse;
-}
-
-.signal-label,
-.signal-value {
-  display: block;
-  height: 5px;
-  background: rgb(255 255 255 / 14%);
-  border-radius: 99px;
-}
-
-.signal-label {
-  width: 42%;
-}
-
-.signal-value {
-  width: 68%;
-  height: 9px;
-  margin-top: 9px;
-  background: rgb(255 255 255 / 26%);
-}
-
-.signal-line {
-  position: relative;
-  height: 3px;
-  margin-top: 13px;
-  overflow: hidden;
-  background: rgb(255 255 255 / 9%);
-  border-radius: 99px;
-
-  i {
-    position: absolute;
-    width: 63%;
-    background: linear-gradient(90deg, var(--login-pink), var(--login-cyan));
-    border-radius: inherit;
-    animation: signal-pulse 2.8s ease-in-out infinite;
-    inset: 0 auto 0 0;
-  }
-}
-
-.scene-window--route {
-  top: 0;
-  right: 2%;
-  display: flex;
-  padding: 12px 14px;
-  border-radius: 14px;
-  animation: scene-float 8s 1.2s ease-in-out infinite;
-  gap: 6px;
-  align-items: center;
-
-  i {
-    width: 7px;
-    height: 7px;
-    border: 2px solid var(--login-cyan);
-    border-radius: 50%;
-  }
-
-  i:last-child {
-    border-color: var(--login-pink);
-  }
-
-  span {
-    width: 24px;
-    height: 1px;
-    background: rgb(255 255 255 / 24%);
-  }
-}
-
-.scene-node {
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  border: 2px solid rgb(255 255 255 / 70%);
-  border-radius: 50%;
-  box-shadow: 0 0 18px var(--login-cyan);
-
-  &--one {
-    bottom: 18%;
-    left: 1%;
-  }
-
-  &--two {
-    top: 20%;
-    right: 7%;
-    width: 5px;
-    height: 5px;
-    border-color: var(--login-pink);
-    box-shadow: 0 0 16px var(--login-pink);
-  }
-}
+/* --------------------------------- 表单区 --------------------------------- */
 
 // 表单区随内容增高，由页面滚动承载，不固定卡片高度
 .form-stage {
@@ -696,25 +601,37 @@ $prefix-cls: #{$namespace}-login;
   }
 }
 
-@keyframes scene-float {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0) rotateY(6deg) rotateX(2deg);
+@keyframes plan-rise {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
   }
 
-  50% {
-    transform: translate3d(0, -9px, 0) rotateY(4deg) rotateX(1deg);
+  to {
+    opacity: 1;
+    transform: translateX(0);
   }
 }
 
-@keyframes signal-pulse {
+@keyframes bar-breathe {
   0%,
   100% {
-    width: 48%;
+    opacity: 0.85;
   }
 
   50% {
-    width: 86%;
+    opacity: 0.4;
+  }
+}
+
+@keyframes crane-swing {
+  0%,
+  100% {
+    transform: rotate(-3deg);
+  }
+
+  50% {
+    transform: rotate(4deg);
   }
 }
 
@@ -743,7 +660,7 @@ $prefix-cls: #{$namespace}-login;
 
 // 窄高窗口：装饰场景让位，欢迎语仍可见
 @media (height <= 720px) and (width > 860px) {
-  .workspace-scene {
+  .plan-scene {
     display: none;
   }
 }
@@ -757,8 +674,12 @@ $prefix-cls: #{$namespace}-login;
     }
   }
 
-  .workspace-scene {
+  .plan-scene {
     width: 44vw;
+  }
+
+  .plan-floor {
+    width: min(360px, 34vw);
   }
 
   .login-visual {
@@ -873,8 +794,11 @@ $prefix-cls: #{$namespace}-login;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .scene-window,
-  .signal-line i,
+  .plan-floor,
+  .floor-bar--live,
+  .crane-arm,
+  .crane-cable,
+  .crane-hook,
   .form-card {
     animation: none !important;
   }

@@ -148,8 +148,14 @@ export default {
     small: '小'
   },
   login: {
-    welcome: '欢迎使用本系统',
-    message: '开箱即用的中后台管理系统',
+    kicker: '项目管理',
+    welcome: '把每一项在建工程，管到收尾',
+    message: '立项、合同、材料、报表与知识库集中在一处，进度款和申领审批都可追溯。',
+    scene: {
+      project: '项目进度',
+      material: '材料库存',
+      report: '经营报表'
+    },
     tenantname: '租户名称',
     username: '用户名',
     password: '密码',
