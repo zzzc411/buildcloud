@@ -12,6 +12,7 @@ import com.buildcloud.ai.service.doc.pdf.PdfParseDispatcher;
 import com.buildcloud.ai.service.doc.pdf.PdfParseResult;
 import com.buildcloud.ai.service.embedding.EmbeddingService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -58,6 +59,22 @@ public class DocumentVectorizeService {
     /** Markdown 表格展开器（W8-P9）：把表格转成可检索的语义句子 */
     private final MarkdownTableFlattener tableFlattener;
 
+    /**
+     * 主构造器（Spring 用这个装配）
+     *
+     * <p>【W8 云端部署实证】本类有 2 个构造器，Spring 无法自动判断该用哪个，
+     * 会退化为「寻找无参构造器」→ {@code NoSuchMethodException: <init>()} → 启动失败。</p>
+     *
+     * <p>报错原文：</p>
+     * <pre>
+     * BeanInstantiationException: Failed to instantiate [DocumentVectorizeService]:
+     * No default constructor found
+     * Caused by: java.lang.NoSuchMethodException: DocumentVectorizeService.&lt;init&gt;()
+     * </pre>
+     *
+     * <p>修复：显式标注 {@code @Autowired}，告诉 Spring 用这个。</p>
+     */
+    @Autowired
     public DocumentVectorizeService(DocumentTextParser textParser,
                                     EmbeddingService embeddingService,
                                     VectorChunkRepository chunkRepository,
