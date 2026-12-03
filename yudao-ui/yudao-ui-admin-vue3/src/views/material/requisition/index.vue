@@ -79,9 +79,9 @@
             v-if="scope.row.status === 0"
             link
             type="danger"
-            @click="handleDelete(scope.row.id)"
+            @click="handleCancel(scope.row.id)"
           >
-            删除
+            作废
           </el-button>
         </template>
       </el-table-column>
@@ -124,8 +124,8 @@ const queryParams = reactive({
  * 申领状态选项
  *
  * 与后端 `RequisitionStatusEnum` 对齐。
- * 关键：只有 status=0（草稿）可以提交和删除——提交后单据进入审批，
- * 删除会破坏库存流水与审批记录的一致性，后端也会拒绝。
+ * 关键：只有 status=0（草稿）可以提交和作废——提交后单据进入审批，
+ * 作废会保留库存流水与审批记录，保证可追溯。
  */
 const statusOptions = [
   { label: '草稿', value: 0 },
@@ -204,11 +204,12 @@ const handleSubmit = async (row: MaterialApi.RequisitionVO) => {
   }
 }
 
-const handleDelete = async (id: number) => {
+// 申领单不做物理删除，只作废（后端无 delete 接口，作废可保留审批与库存流水痕迹）
+const handleCancel = async (id: number) => {
   try {
-    await message.delConfirm()
-    await MaterialApi.deleteRequisition(id)
-    message.success('删除成功')
+    await message.confirm('作废后该申领单不可再提交，确认作废？')
+    await MaterialApi.cancelRequisition(id)
+    message.success('已作废')
     await getList()
   } catch {}
 }

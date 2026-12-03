@@ -64,7 +64,7 @@ const getList = async () => {
   loading.value = true
   try {
     const data = await request.get({
-      url: '/buildcloud-project/contract-payment-plan/page',
+      url: '/buildcloud-project/contract/payment-plan/page',
       params: queryParams
     })
     list.value = data.list || []

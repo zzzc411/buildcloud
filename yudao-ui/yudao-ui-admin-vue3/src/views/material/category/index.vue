@@ -121,7 +121,7 @@ const handleDelete = async (id: number) => {
   try {
     await message.delConfirm()
     const request = (await import('@/config/axios')).default
-    await request.delete({ url: '/buildcloud-material/material-category/delete', params: { id } })
+    await request.delete({ url: '/buildcloud-material/category/delete', params: { id } })
     message.success('删除成功')
     await getList()
   } catch {}

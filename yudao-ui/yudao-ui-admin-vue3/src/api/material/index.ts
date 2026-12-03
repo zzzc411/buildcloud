@@ -96,7 +96,7 @@ export interface StockVO {
 // ==================== 物料分类 ====================
 
 export const getMaterialCategoryList = async (params?: any) => {
-  return await request.get({ url: '/buildcloud-material/material-category/list', params })
+  return await request.get({ url: '/buildcloud-material/category/list', params })
 }
 
 // ==================== 物料 ====================
@@ -171,8 +171,15 @@ export const submitRequisition = async (id: number) => {
   return await request.post({ url: '/buildcloud-material/requisition/submit', params: { id } })
 }
 
-export const deleteRequisition = async (id: number) => {
-  return await request.delete({ url: '/buildcloud-material/requisition/delete', params: { id } })
+/**
+ * 作废申领单
+ *
+ * 后端不提供物理删除：申领单是带审批链的业务单据，只能作废（cancel）保留痕迹，
+ * 否则会破坏库存流水的可追溯性。原 deleteRequisition 调用的 /requisition/delete
+ * 在后端从未实现，会一直返回 404。
+ */
+export const cancelRequisition = async (id: number) => {
+  return await request.post({ url: '/buildcloud-material/requisition/cancel', params: { id } })
 }
 
 // ==================== 库存 ====================
@@ -187,7 +194,7 @@ export const getStockPage = async (params: any) => {
  * 后端：StockController 的日志查询（biz_type: 1 入库 / 2 申领 / 3 退回 / 4 冲正）
  */
 export const getStockLogPage = async (params: any) => {
-  return await request.get({ url: '/buildcloud-material/stock-log/page', params })
+  return await request.get({ url: '/buildcloud-material/stock/stock-log/page', params })
 }
 
 /**
@@ -199,5 +206,5 @@ export const getStockLogPage = async (params: any) => {
  * 演示时可以手动触发，观察日志与修复结果。
  */
 export const triggerReconcile = async () => {
-  return await request.post({ url: '/buildcloud-material/stock-reconcile/trigger' })
+  return await request.post({ url: '/buildcloud-material/stock/reconcile/trigger' })
 }

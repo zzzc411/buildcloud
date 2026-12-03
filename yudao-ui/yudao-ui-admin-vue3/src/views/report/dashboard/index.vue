@@ -130,7 +130,7 @@ const getJobStatusTag = (s: number) => {
 const getJobs = async () => {
   jobLoading.value = true
   try {
-    const data = await request.get({ url: '/buildcloud-report/report-job/page', params: jobParams })
+    const data = await request.get({ url: '/buildcloud-report/job/page', params: jobParams })
     jobList.value = data.list || []
     jobTotal.value = data.total || 0
   } catch {
@@ -149,7 +149,7 @@ const openCreateJob = async () => {
       return
     }
     await request.post({
-      url: '/buildcloud-report/report-job/create',
+      url: '/buildcloud-report/job/create',
       data: { reportType: Number(value) }
     })
     message.success('任务已创建，稍后刷新查看进度')
