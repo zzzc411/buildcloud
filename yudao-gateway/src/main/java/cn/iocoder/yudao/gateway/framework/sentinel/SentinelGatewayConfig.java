@@ -210,12 +210,30 @@ public class SentinelGatewayConfig {
 
     /**
      * 从 Nacos 拉取网关限流规则（JSON -> List<GatewayFlowRule>），5 秒刷新。
-     * 本地无 Nacos 时：构造失败只打 warn，网关以内置规则降级启动（fail-open），不阻断启动。
+     *
+     * 两层降级（2026-12-04 云端压测实测缺陷修复）：
+     * 1. dataId 不存在时 NacosDataSource 会以 null 调 converter 并推空集，**清空运行时规则**
+     *    （压测实证：内置 3 条规则被清空，10 QPS/IP 名存实亡）。converter 对 null/空白
+     *    返回 null，由 filter 属性监听侧判断——这里让 converter 抛出信号异常不可取，
+     *    正确做法是 converter 返回 null 时 register2Property 的属性不生效，
+     *    故 converter 对 null 返回「当前内置规则」保持兜底；
+     * 2. Nacos 不可用（连接失败）：catch Throwable 打 warn，保留内置规则（fail-open）。
      */
     private void initNacosDataSource() {
         try {
-            Converter<String, Set<GatewayFlowRule>> converter = source -> JSON.parseObject(
-                    source, new TypeReference<Set<GatewayFlowRule>>() {});
+            Converter<String, Set<GatewayFlowRule>> converter = source -> {
+                if (source == null || source.isBlank()) {
+                    // dataId 不存在（initial config is null）：回退内置兜底规则，绝不让空集清空保护
+                    log.warn("[initNacosDataSource][Nacos 配置为空（dataId 未发布），回退内置兜底规则 dataId={}]", NACOS_DATA_ID);
+                    return buildLocalDefaultRules();
+                }
+                Set<GatewayFlowRule> parsed = JSON.parseObject(source, new TypeReference<Set<GatewayFlowRule>>() {});
+                if (parsed == null || parsed.isEmpty()) {
+                    log.warn("[initNacosDataSource][Nacos 配置解析为空集，回退内置兜底规则 dataId={}]", NACOS_DATA_ID);
+                    return buildLocalDefaultRules();
+                }
+                return parsed;
+            };
             ReadableDataSource<String, Set<GatewayFlowRule>> dataSource = new NacosDataSource<>(
                     nacosServerAddr, nacosGroup, NACOS_DATA_ID, converter);
             GatewayRuleManager.register2Property(dataSource.getProperty());
@@ -225,6 +243,20 @@ public class SentinelGatewayConfig {
             log.warn("[SentinelGatewayConfig] Nacos 规则源不可用，降级为内置限流规则（fail-open）。serverAddr={}, dataId={}, 原因: {}",
                     nacosServerAddr, NACOS_DATA_ID, ex.getMessage());
         }
+    }
+
+    /**
+     * 本地兜底限流规则（与 initGatewayFlowRules 同源；Nacos 为空/不可用时保持保护不裸奔）
+     */
+    private Set<GatewayFlowRule> buildLocalDefaultRules() {
+        Set<GatewayFlowRule> rules = new HashSet<>();
+        rules.add(buildIpFlowRule(API_LOGIN, LOGIN_QPS_PER_IP));
+        rules.add(buildIpFlowRule(API_BUSINESS, BUSINESS_QPS_PER_IP));
+        rules.add(new GatewayFlowRule(API_BUSINESS)
+                .setCount(GLOBAL_QPS)
+                .setIntervalSec(1)
+                .setGrade(com.alibaba.csp.sentinel.slots.block.RuleConstant.FLOW_GRADE_QPS));
+        return rules;
     }
 
     // ============ 供测试使用的规则快照读取 ============

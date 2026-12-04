@@ -149,6 +149,26 @@ public class MaterialSentinelConfig {
     }
 
     /**
+     * 注册 {@code SentinelResourceAspect} —— {@code @SentinelResource} 生效的前提。
+     *
+     * <p><b>为什么必须手动注册（2026-12-04 云端压测实测缺陷）</b>：
+     * {@code sentinel-annotation-aspectj} jar <b>没有 spring.factories 自动配置</b>（解包验证），
+     * Spring Boot 不会自动创建 {@code SentinelResourceAspect} Bean。缺了它，
+     * {@code @SentinelResource} <b>静默不生效</b>——压测实证：慢调用占比 91.8%（均值 983ms）
+     * 熔断仍不触发、fallback 0 次调用，而 Phase 2 单测直调 handler 不经过切面，掩盖了该缺陷。
+     * 注册后 AOP 切面拦截 {@code @SentinelResource} 注解方法，熔断/限流/fallback 才真正接入。
+     *
+     * <p>依赖：{@code spring-boot-starter-aop}（基座已传递引入）+ {@code sentinel-annotation-aspectj}（本模块 pom 已引）。
+     *
+     * @return SentinelResourceAspect
+     */
+    @Bean
+    public com.alibaba.csp.sentinel.annotation.aspectj.SentinelResourceAspect sentinelResourceAspect() {
+        log.info("[sentinelResourceAspect][@SentinelResource 切面已注册（不注册则注解静默失效）]");
+        return new com.alibaba.csp.sentinel.annotation.aspectj.SentinelResourceAspect();
+    }
+
+    /**
      * 本地兜底规则（启动即注册，Nacos 未配置/连不上时生效）
      *
      * <p>阈值依据见类注释（每个字段都有出处，不拍脑袋）。两套规则分别挂在两个资源上，
