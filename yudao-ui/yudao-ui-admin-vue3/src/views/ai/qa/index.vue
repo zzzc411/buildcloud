@@ -131,17 +131,59 @@
                 </ol>
               </div>
 
-              <!-- Agent 模式：工具调用链（学豆包的「工作过程」展示） -->
+              <!-- Agent 模式：工具调用链（W8-P17：可展开查看参数与返回内容） -->
               <div v-if="msg.toolCalls && msg.toolCalls.length" class="ai-agent__tools">
-                <p class="ai-agent__tools-label">
+                <p class="ai-agent__tools-label" @click="msg.toolsCollapsed = !msg.toolsCollapsed">
+                  <Icon
+                    :icon="msg.toolsCollapsed ? 'ep:arrow-right' : 'ep:arrow-down'"
+                    :size="12"
+                  />
                   <Icon icon="ep:connection" :size="13" />
                   调用了 {{ msg.toolCalls.length }} 个工具
                 </p>
-                <div v-for="(t, i) in msg.toolCalls" :key="i" class="ai-agent__tool">
-                  <span class="ai-agent__tool-name">{{ toolLabel(t.toolName) }}</span>
-                  <span class="ai-agent__tool-time">
-                    {{ t.result ? `${t.elapsedMs}ms` : '执行中…' }}
-                  </span>
+
+                <div v-show="!msg.toolsCollapsed">
+                  <div
+                    v-for="(t, i) in msg.toolCalls"
+                    :key="i"
+                    :class="['ai-agent__tool', { 'is-open': t.expanded }]"
+                  >
+                    <!-- 工具头：点击展开/折叠 -->
+                    <div class="ai-agent__tool-head" @click="t.expanded = !t.expanded">
+                      <Icon
+                        :icon="t.expanded ? 'ep:arrow-down' : 'ep:arrow-right'"
+                        :size="11"
+                        class="ai-agent__tool-caret"
+                      />
+                      <span class="ai-agent__tool-name">{{ toolLabel(t.toolName) }}</span>
+                      <span class="ai-agent__tool-status">
+                        <!-- 三态：执行中 / 成功 / 失败 -->
+                        <template v-if="!t.result">
+                          <span class="ai-agent__tool-running">执行中…</span>
+                        </template>
+                        <template v-else-if="isToolError(t.result)">
+                          <span class="ai-agent__tool-fail">失败</span>
+                          {{ t.elapsedMs }}ms
+                        </template>
+                        <template v-else>
+                          <span class="ai-agent__tool-ok">✓</span>
+                          {{ t.elapsedMs }}ms
+                        </template>
+                      </span>
+                    </div>
+
+                    <!-- 展开区：参数 + 返回内容 -->
+                    <div v-show="t.expanded" class="ai-agent__tool-body">
+                      <p class="ai-agent__tool-sub">参数</p>
+                      <pre class="ai-agent__tool-code">{{ prettyJson(t.arguments) }}</pre>
+
+                      <p class="ai-agent__tool-sub">
+                        返回
+                        <span v-if="!t.result" class="ai-agent__tool-running-inline">（等待中）</span>
+                      </p>
+                      <pre class="ai-agent__tool-code">{{ t.result || '执行中…' }}</pre>
+                    </div>
+                  </div>
                 </div>
               </div>
             </template>
@@ -324,7 +366,7 @@ interface Msg {
   rejected?: boolean
   rejectReason?: string
   references?: AiApi.QaReference[]
-  toolCalls?: AiApi.AgentAnswerResp['toolCalls']
+  toolCalls?: ToolCallItem[]
   latencyMs?: number
   totalTokens?: number
   iterations?: number
@@ -333,6 +375,23 @@ interface Msg {
   planSteps?: string[]
   /** 流式中：是否还在生成 */
   streaming?: boolean
+  /** 工具区块整体折叠（W8-P17） */
+  toolsCollapsed?: boolean
+}
+
+/**
+ * 工具调用项（前端展示态）
+ *
+ * <p>比后端的 ToolCallDetail 多一个 {@code expanded}——那是纯粹的 UI 状态，
+ * 不该污染 API 类型定义。</p>
+ */
+interface ToolCallItem {
+  toolName: string
+  arguments: string
+  result: string
+  elapsedMs: number
+  /** 单条工具详情是否展开 */
+  expanded?: boolean
 }
 
 const messages = ref<Msg[]>([])
@@ -542,7 +601,8 @@ const askAgentByStream = async (q: string) => {
     content: '',
     streaming: true,
     planSteps: [],
-    toolCalls: []
+    toolCalls: [],
+    toolsCollapsed: false
   }
   messages.value.push(placeholder)
   const idx = messages.value.length - 1
@@ -562,7 +622,8 @@ const askAgentByStream = async (q: string) => {
           toolName,
           arguments: args,
           result: '',
-          elapsedMs: 0
+          elapsedMs: 0,
+          expanded: false
         }]
         scrollToBottom()
       },
@@ -642,9 +703,46 @@ const toolLabel = (name: string) => {
     search_knowledge_base: '检索知识库',
     query_project: '查询项目',
     query_material_stock: '查询库存',
-    query_requisition: '查询申领单'
+    query_requisition: '查询申领单',
+    delete_temp_document: '删除临时文档'
   }
   return map[name] || name
+}
+
+/**
+ * 判断工具返回是否失败
+ *
+ * <p>后端约定：工具返回以「错误：」「【调用被拒绝】」「【操作被拒绝】」开头表示失败。
+ * 这里据此显示红色标记，让用户一眼看出哪次没查成。</p>
+ */
+const isToolError = (result: string) => {
+  if (!result) {
+    return false
+  }
+  const head = result.trimStart()
+  return (
+    head.startsWith('错误') ||
+    head.startsWith('【调用被拒绝】') ||
+    head.startsWith('【操作被拒绝】') ||
+    head.startsWith('工具执行失败')
+  )
+}
+
+/**
+ * 参数 JSON 美化
+ *
+ * <p>模型传来的 arguments 是紧凑 JSON 字符串（如 {@code {"projectId":8001}}），
+ * 展开成两行更易读。解析失败就原样显示——不能因为格式化把内容搞丢。</p>
+ */
+const prettyJson = (raw: string) => {
+  if (!raw) {
+    return '(无参数)'
+  }
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return raw
+  }
 }
 
 const scrollToBottom = () => {
@@ -1154,23 +1252,98 @@ onMounted(async () => {
   margin: 0 0 7px;
   font-size: 11px;
   color: var(--quarry);
+  cursor: pointer;
+  user-select: none;
+
+  &:hover {
+    color: var(--accent);
+  }
 }
 
+/* 工具项（W8-P17：可展开查看参数与返回内容） */
 .ai-agent__tool {
+  margin-bottom: 4px;
+  border-radius: 6px;
+  transition: background 0.12s;
+
+  &.is-open {
+    background: #fff;
+    box-shadow: inset 0 0 0 1px var(--rule);
+  }
+}
+
+.ai-agent__tool-head {
   display: flex;
-  justify-content: space-between;
-  padding: 4px 0;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 6px;
   font-size: 12px;
+  cursor: pointer;
+  border-radius: 6px;
+
+  &:hover {
+    background: #eef2f6;
+  }
+}
+
+.ai-agent__tool-caret {
+  flex: none;
+  color: var(--muted);
 }
 
 .ai-agent__tool-name {
+  flex: 1;
   color: var(--ink);
 }
 
-.ai-agent__tool-time {
+.ai-agent__tool-status {
+  flex: none;
   font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
   font-size: 10.5px;
   color: var(--muted);
+}
+
+.ai-agent__tool-ok {
+  color: #2f9e5f;
+}
+
+.ai-agent__tool-fail {
+  color: #d9534f;
+}
+
+.ai-agent__tool-running {
+  color: var(--accent);
+}
+
+.ai-agent__tool-running-inline {
+  font-weight: 400;
+  color: var(--accent);
+}
+
+/* 展开区 */
+.ai-agent__tool-body {
+  padding: 2px 8px 8px;
+}
+
+.ai-agent__tool-sub {
+  margin: 8px 0 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.ai-agent__tool-code {
+  max-height: 220px;
+  padding: 8px 10px;
+  margin: 0;
+  overflow: auto;
+  font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #f7f9fb;
+  border-radius: 4px;
 }
 
 .ai-agent__reject {
