@@ -47,6 +47,31 @@ public interface Tool {
     String parametersSchema();
 
     /**
+     * 是否属于高危操作，需要人工确认（W8-P16，P5）
+     *
+     * <p><b>什么算高危</b>：会产生副作用、且不可轻易撤销的操作，例如删除数据、提交审批、
+     * 发起付款。查询类工具一律 {@code false}。</p>
+     *
+     * <p><b>为什么默认 false</b>：绝大多数工具是只读查询，让每个实现都写一遍
+     * {@code return false} 是噪音。只有真正高危的才主动覆写。</p>
+     *
+     * @return true 表示执行前必须经用户确认
+     */
+    default boolean requiresConfirmation() {
+        return false;
+    }
+
+    /**
+     * 高危操作的确认提示文案（给用户看的）
+     *
+     * <p>只在 {@link #requiresConfirmation()} 为 true 时有意义。应该写清
+     * **要做什么、影响什么**，让用户能判断该不该批准。</p>
+     */
+    default String confirmationMessage() {
+        return "该操作需要确认";
+    }
+
+    /**
      * 执行工具
      *
      * @param arguments 模型传来的参数（已解析为 JSON，是 {@code parametersSchema} 定义的结构）

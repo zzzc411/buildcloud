@@ -63,7 +63,8 @@ public class AgentBaselineEvalTest {
         ContextCompressor compressor = new ContextCompressor(chat);
 
         AgentLoopService loop = new AgentLoopService(chat, registry, mapper,
-                null, compressor, promptManager);
+                null, compressor, promptManager,
+                new AgentPlanner(chat), new ConfirmationManager());
         runner = new AgentEvalRunner(loop);
     }
 

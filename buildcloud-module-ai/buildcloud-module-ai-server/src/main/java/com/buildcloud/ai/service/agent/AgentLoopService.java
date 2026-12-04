@@ -57,6 +57,26 @@ public class AgentLoopService {
     /** 提示词管理器（P5）；为 null 时用内置简短提示词 */
     private final com.buildcloud.ai.service.prompt.PromptManager promptManager;
 
+    /** 任务规划器（W8-P16，P3）；为 null 时不规划 */
+    private final AgentPlanner planner;
+
+    /** 高危操作确认管理器（W8-P16，P5）；为 null 时高危操作一律拒绝 */
+    private final ConfirmationManager confirmationManager;
+
+    /**
+     * 工具并行执行线程池（W8-P16）
+     *
+     * <p><b>为什么固定 4 线程</b>：① 工具都是只读查询，4 个并发对 MySQL 毫无压力；
+     * ② 云服务器只有 4 核，池子开大只会增加线程切换；③ 单轮工具调用通常 1-3 个，
+     * 4 线程足够。用 daemon 线程避免阻止 JVM 退出。</p>
+     */
+    private static final java.util.concurrent.ExecutorService toolExecutor =
+            java.util.concurrent.Executors.newFixedThreadPool(4, r -> {
+                Thread t = new Thread(r, "agent-tool-exec");
+                t.setDaemon(true);
+                return t;
+            });
+
     /**
      * 完整构造器（Spring 用）
      *
@@ -69,13 +89,17 @@ public class AgentLoopService {
                             ObjectMapper objectMapper,
                             com.buildcloud.ai.service.memory.MemoryService memoryService,
                             com.buildcloud.ai.service.memory.ContextCompressor contextCompressor,
-                            com.buildcloud.ai.service.prompt.PromptManager promptManager) {
+                            com.buildcloud.ai.service.prompt.PromptManager promptManager,
+                            AgentPlanner planner,
+                            ConfirmationManager confirmationManager) {
         this.chatService = chatService;
         this.toolRegistry = toolRegistry;
         this.objectMapper = objectMapper;
         this.memoryService = memoryService;
         this.contextCompressor = contextCompressor;
         this.promptManager = promptManager;
+        this.planner = planner;
+        this.confirmationManager = confirmationManager;
     }
 
     /**
@@ -83,7 +107,7 @@ public class AgentLoopService {
      */
     public AgentLoopService(ChatService chatService, ToolRegistry toolRegistry,
                             ObjectMapper objectMapper) {
-        this(chatService, toolRegistry, objectMapper, null, null, null);
+        this(chatService, toolRegistry, objectMapper, null, null, null, null, null);
     }
 
     /**
@@ -107,6 +131,16 @@ public class AgentLoopService {
      * @return 最终回答
      */
     public AgentResult run(String question, Long tenantId, Long userId, Long sessionId) {
+        return run(question, tenantId, userId, sessionId, null);
+    }
+
+    /**
+     * 执行 Agent 循环（带事件监听，用于 SSE 流式）
+     *
+     * @param listener 事件监听器；为 null 时行为与三参版本一致
+     */
+    public AgentResult run(String question, Long tenantId, Long userId, Long sessionId,
+                            AgentEventListener listener) {
         long start = System.currentTimeMillis();
         String traceId = java.util.UUID.randomUUID().toString();
         log.info("[agent][开始] traceId={} question={} userId={} sessionId={}",
@@ -115,6 +149,24 @@ public class AgentLoopService {
         // 组装初始 messages：系统提示词（含长期记忆）+ 短期记忆历史 + 当前问题
         List<ChatService.ChatMessage> messages = new ArrayList<>();
         messages.add(ChatService.ChatMessage.system(buildSystemPrompt(tenantId, userId)));
+
+        // ---------- 任务规划（W8-P16，P3）----------
+        // 复杂问题先出计划，把计划注入 system 消息，后续循环按计划执行
+        AgentPlanner.Plan plan = null;
+        if (planner != null) {
+            try {
+                plan = planner.plan(question, false);
+                if (plan.isNeeded() && !plan.getSteps().isEmpty()) {
+                    messages.add(ChatService.ChatMessage.system(plan.render()));
+                    log.info("[agent][已生成计划 {} 步] traceId={} reason={}",
+                            plan.getSteps().size(), traceId, plan.getReason());
+                }
+            } catch (Exception e) {
+                // 规划失败不阻断：退化为无计划执行
+                log.warn("[agent][规划失败，退化为无计划执行] traceId={}", traceId, e);
+                plan = null;
+            }
+        }
 
         // 短期记忆：最近 N 轮原文（P3）
         if (memoryService != null && sessionId != null) {
@@ -161,6 +213,9 @@ public class AgentLoopService {
         int totalCompletionTokens = 0;
         List<ToolInvocationLog> toolLogs = new ArrayList<>();
 
+        // 工具调用保护（W8-P16）：单工具上限 / 总数上限 / 重复调用检测
+        ToolCallGuard guard = new ToolCallGuard(objectMapper);
+
         try {
             while (iteration < MAX_ITERATIONS) {
                 iteration++;
@@ -183,27 +238,20 @@ public class AgentLoopService {
                             totalCompletionTokens, toolLogs, start, false, compressInfo);
                 }
 
-                // ---------- 边界2：执行工具 ----------
+                // ---------- 边界2：执行工具（W8-P16：并行 + 保护）----------
                 // 先把 assistant 的 tool_calls 消息回传给模型（协议要求：必须带完整 tool_calls）
                 messages.add(ChatService.ChatMessage.assistantWithToolCalls(
                         resp.getContent(), resp.getToolCalls()));
 
-                for (ChatService.ToolCall call : resp.getToolCalls()) {
-                    ToolInvocationLog tlog = new ToolInvocationLog();
-                    tlog.name = call.getName();
-                    tlog.arguments = call.getArguments();
-                    long t0 = System.currentTimeMillis();
+                // 同一轮的多个工具并行执行（各自独立），结果按原顺序返回
+                List<String> batchResults = executeToolBatch(
+                        resp.getToolCalls(), toolContext, toolLogs, guard, listener);
 
-                    // 工具执行：参数错误由外层循环让模型修正（不在这里递归重试，避免死循环）
-                    String toolResult = executeTool(call, toolContext);
-
-                    tlog.result = toolResult;
-                    tlog.elapsedMs = System.currentTimeMillis() - t0;
-                    toolLogs.add(tlog);
-
-                    // 把工具结果回传给模型
+                // 组装 tool 消息（必须与 tool_calls 顺序一一对应）
+                List<ChatService.ToolCall> calls = resp.getToolCalls();
+                for (int i = 0; i < calls.size(); i++) {
                     messages.add(ChatService.ChatMessage.tool(
-                            call.getId(), call.getName(), toolResult));
+                            calls.get(i).getId(), calls.get(i).getName(), batchResults.get(i)));
                 }
             }
 
@@ -242,6 +290,133 @@ public class AgentLoopService {
             // 工具执行抛异常也要回传给模型，而不是让整个循环崩溃
             log.warn("[agent][工具执行异常] tool={}", call.getName(), e);
             return "工具执行失败：" + e.getMessage();
+        }
+    }
+
+    /**
+     * 执行一轮内的全部工具调用（W8-P16：并行 + 保护）
+     *
+     * <h3>并行策略</h3>
+     * <p>同一轮里模型返回的多个 tool_call 是**互相独立**的（模型还没看到彼此的结果），
+     * 所以可以并行执行。跨轮不能并行——下一轮依赖上一轮的结果。</p>
+     *
+     * <h3>保护策略</h3>
+     * <p>每个调用先过 {@link ToolCallGuard}：超限 / 重复直接拒绝（返回错误文本给模型），
+     * 不浪费一次真实执行。</p>
+     *
+     * <h3>顺序保证</h3>
+     * <p>并行执行但**结果按原顺序返回**——因为 {@code tool_call_id} 必须一一对应，
+     * 乱序会导致模型把工具结果对错调用。</p>
+     */
+    private List<String> executeToolBatch(List<ChatService.ToolCall> calls,
+                                          Tool.ToolContext toolContext,
+                                          List<ToolInvocationLog> toolLogs,
+                                          ToolCallGuard guard,
+                                          AgentEventListener listener) {
+        int n = calls.size();
+
+        // ① 先过保护检查（串行，很便宜）：决定哪些真正执行
+        String[] results = new String[n];
+        boolean[] toExecute = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            ChatService.ToolCall call = calls.get(i);
+            String rejected = guard.checkAndReserve(call.getName(), call.getArguments());
+            if (rejected != null) {
+                // 被拒绝：直接作为结果回传，不占线程
+                results[i] = rejected;
+                toExecute[i] = false;
+                continue;
+            }
+
+            // ② 高危操作：先等人工确认（W8-P16，P5）
+            Tool tool = toolRegistry.get(call.getName());
+            if (tool != null && tool.requiresConfirmation()) {
+                String confirmationId = java.util.UUID.randomUUID().toString();
+                boolean approved = true;
+
+                // 先推 confirm 事件（SSE 场景下前端据此弹窗）
+                if (listener != null) {
+                    final String cid = confirmationId;
+                    safeFire(() -> listener.onNeedConfirm(cid, call.getName(),
+                            call.getArguments(), tool.confirmationMessage()), "onNeedConfirm");
+                }
+
+                if (confirmationManager != null) {
+                    approved = confirmationManager.awaitApproval(
+                            confirmationId, call.getName(), call.getArguments(),
+                            tool.confirmationMessage(),
+                            ConfirmationManager.defaultTimeoutSeconds());
+                } else {
+                    // 单测场景没有确认管理器：默认拒绝，绝不默默放行高危操作
+                    log.warn("[agent][无确认管理器，高危操作默认拒绝 tool={}]", call.getName());
+                    approved = false;
+                }
+
+                if (!approved) {
+                    results[i] = "【操作被拒绝】用户未批准该高危操作（" + call.getName()
+                            + "），已取消执行。请告知用户操作未执行。";
+                    toExecute[i] = false;
+                    log.info("[agent][高危操作被拒绝 tool={}]", call.getName());
+                    continue;
+                }
+                log.info("[agent][高危操作已批准 tool={}]", call.getName());
+            }
+
+            toExecute[i] = true;
+        }
+
+        // ② 并行执行被放行的调用
+        List<java.util.concurrent.CompletableFuture<Void>> futures = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            if (!toExecute[i]) {
+                continue;
+            }
+            final int idx = i;
+            final ChatService.ToolCall call = calls.get(i);
+            futures.add(java.util.concurrent.CompletableFuture.runAsync(() -> {
+                long t0 = System.currentTimeMillis();
+                if (listener != null) {
+                    safeFire(() -> listener.onToolStart(call.getName(), call.getArguments()), "onToolStart");
+                }
+                String result = executeTool(call, toolContext);
+                long elapsed = System.currentTimeMillis() - t0;
+                results[idx] = result;
+                synchronized (toolLogs) {
+                    ToolInvocationLog tlog = new ToolInvocationLog();
+                    tlog.setName(call.getName());
+                    tlog.setArguments(call.getArguments());
+                    tlog.setResult(result);
+                    tlog.setElapsedMs(elapsed);
+                    toolLogs.add(tlog);
+                }
+                if (listener != null) {
+                    safeFire(() -> listener.onToolResult(call.getName(), result, elapsed), "onToolResult");
+                }
+            }, toolExecutor));
+        }
+
+        // ③ 全部完成（异常已在 executeTool 内部兜住，这里不会抛）
+        if (!futures.isEmpty()) {
+            java.util.concurrent.CompletableFuture
+                    .allOf(futures.toArray(new java.util.concurrent.CompletableFuture[0]))
+                    .join();
+        }
+
+        return java.util.Arrays.asList(results);
+    }
+
+    /**
+     * 安全触发事件回调
+     *
+     * <p><b>为什么必须包 try-catch</b>：SSE 的 emitter 在客户端断开后会抛
+     * {@code IllegalStateException}。如果不用 catch 包住，一次「用户关页面」
+     * 就能把整个 Agent 循环打挂——而那时候工具可能已经执行了一半。</p>
+     */
+    private void safeFire(Runnable action, String eventName) {
+        try {
+            action.run();
+        } catch (Exception e) {
+            log.warn("[agent][事件推送失败 event={}（不影响循环）]", eventName, e);
         }
     }
 
@@ -311,6 +486,12 @@ public class AgentLoopService {
         private CompressInfo compressInfo;
         /** 本次使用的系统提示词版本（P5，用于对照评测） */
         private String promptVersion;
+
+        /** 任务计划步骤（W8-P16，P3）；未规划时为 null */
+        private List<String> planSteps;
+
+        /** 工具调用保护统计（W8-P16，P1）：调用次数/上限/被拒记录 */
+        private java.util.Map<String, Object> guardSnapshot;
 
         public int totalTokens() {
             return promptTokens + completionTokens;

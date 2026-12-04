@@ -35,6 +35,13 @@ public class ToolRegistry {
         register(new QueryProjectTool(jdbcTemplate, objectMapper));
         register(new QueryMaterialStockTool(jdbcTemplate, objectMapper));
         register(new QueryRequisitionTool(jdbcTemplate, objectMapper));
+        // 高危演示工具（W8-P16）：需要人工确认后执行
+        register(new DeleteTempDocTool());
+    }
+
+    /** 查工具实例（循环层判断是否需要人工确认用） */
+    public Tool get(String name) {
+        return tools.get(name);
     }
 
     /**
