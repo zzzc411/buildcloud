@@ -351,3 +351,113 @@ SQL: SELECT ... ssl_enable, starttls_enable, timeout, ... FROM system_mail_accou
 | --- | --- |
 | bpm 服务未启动 | 工作流程菜单相关接口仍 503；需约 530 MB，当前可用 1545 MB，可随时启动 |
 | `scripts/services.conf` 缺失 | AGENTS.md §5.2 引用了该文件与 `start-services.sh`，但云端实际不存在，服务启停仍靠手工命令，建议后续补齐 |
+
+---
+
+## 9. BPM 工作流服务启用（2026-12-04 09:40 ~ 10:00）
+
+### 9.1 启动失败的根因：环境变量未导出
+
+`start-services.sh bpm` 报「120s 内端口未就绪」，日志真实原因是：
+
+```
+java.sql.SQLException: Access denied for user 'yudao'@<docker-gateway-ip>
+```
+
+根因：脚本只写了 `source docker/.env`，**没有 `set -a`**。source 仅把变量放进当前 shell，不导出到子进程，Java 进程里 `${MYSQL_PASSWORD}` 解析为空串。
+
+已修复并提交（`start-services.sh` 中 `source docker/.env` 前后包 `set -a` / `set +a`）。该问题影响所有通过此脚本启动的服务。
+
+### 9.2 一次查询误判的澄清
+
+排查过程中曾判断「Flowable 一张表都没建」，实为**查询写法错误**：
+
+```sql
+-- 错误：库的 collation 大小写敏感，act_ 匹配不到 ACT_
+table_name LIKE 'act\_%'   → 0
+
+-- 正确
+LOWER(table_name) LIKE 'act\_%'  → 39
+```
+
+实际 Flowable 的 **39 张 `ACT_*` 表全部存在**（`ACT_GE_PROPERTY` 中 `schema.version = 8.0.0.0`），`database-schema-update: true` 工作正常。真正缺的只有 8 张 `bpm_*` 业务表。
+
+### 9.3 建表执行
+
+按顺序执行三个脚本：
+
+| 步骤 | 脚本 | 结果 |
+| --- | --- | --- |
+| 1 | `sql/mysql/bpm-2025-03-15.sql` | 8 张 `bpm_*` 业务表 |
+| 2 | `sql/mysql/bpm-alter-2026-11-25.sql` | `bpm_process_definition_info` 补 7 列 |
+| 3 | `sql/buildcloud/05-bpm-seed.sql` | 流程分类 + 用户组种子数据 |
+
+建表后数据：
+
+| 表 | 行数 |
+| --- | --- |
+| bpm_category | 4 |
+| bpm_form | 0 |
+| bpm_oa_leave | 0 |
+| bpm_process_definition_info | 248 |
+| bpm_process_expression | 2 |
+| bpm_process_instance_copy | 0 |
+| bpm_process_listener | 0 |
+| bpm_user_group | 3 |
+
+### 9.4 后端接口验证：14/14 通过
+
+BPM 模块（预热后）：
+
+| 接口 | code | 耗时 |
+| --- | --- | --- |
+| 流程分类 | 0 | 60 ms |
+| 流程模型 | 0 | 20 ms |
+| 流程定义 | 0 | 22 ms |
+| 流程表单 | 0 | 27 ms |
+| 用户分组 | 0 | 34 ms |
+| 流程表达式 | 0 | 72 ms |
+| 流程监听器 | 0 | 83 ms |
+| 我的流程 | 0 | 29 ms |
+| 待办任务 | 0 | 25 ms |
+| 已办任务 | 0 | 21 ms |
+| 抄送我的 | 0 | 35 ms |
+
+自研审批接口（此前均返回 501 表结构未导入）：
+
+| 接口 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 项目审批状态 | 501 | 1100000000（接口存在，业务参数校验） |
+| 合同审批状态 | 501 | 1101000000（接口存在） |
+| 申领审批状态 | 501 | 400（接口存在，缺参数） |
+
+> 注：这三个返回的是业务错误码（缺参数/单据不存在），不再是 501，说明 bpm 依赖已打通。
+
+### 9.5 前端菜单验证：11/11 通过
+
+浏览器逐菜单点击实测：
+
+| 菜单 | 状态 | 最慢接口 |
+| --- | --- | --- |
+| 流程表单 | ✅ OK | 119 ms |
+| 流程分类 | ✅ OK | 185 ms |
+| 用户分组 | ✅ OK | 124 ms |
+| 流程监听器 | ✅ OK | 61 ms |
+| 流程表达式 | ✅ OK | 62 ms |
+| 流程实例 | ✅ OK | 109 ms |
+| 发起流程 | ✅ OK | 59 ms |
+| 我的流程 | ✅ OK | 64 ms |
+| 待办任务 | ✅ OK | 64 ms |
+| 已办任务 | ✅ OK | 53 ms |
+| 抄送我的 | ✅ OK | 61 ms |
+
+「流程模型」菜单不存在，属预期——该菜单组件目录随模块裁剪已删除，在 §8.1 中已清理。
+
+**全部工作流菜单接口调用 `code=0`，页面无「系统异常」「请求地址不存在」「表结构未导入」提示。**
+
+### 9.6 仍未完成
+
+| 项 | 说明 |
+| --- | --- |
+| 三条自研 BPMN 未部署 | `project-approve` / `payment-approve` / `requisition-approve` 三个流程定义尚未导入 Flowable，审批仍无法真正发起 |
+| 业务单据为空 | `bc_project` / `bc_contract` 均为 0 行，无可审批的单据 |
