@@ -105,7 +105,10 @@
             </div>
 
             <template v-else>
-              <div class="ai-agent__content" v-html="renderContent(msg.content)" />
+              <div class="ai-agent__content" v-html="renderContent(msg.content)" /><span
+                v-if="msg.streaming && msg.content"
+                class="ai-agent__cursor"
+              />
 
               <!-- RAG 模式：引用卡 -->
               <div v-if="msg.references && msg.references.length" class="ai-agent__refs">
@@ -117,6 +120,17 @@
                 </div>
               </div>
 
+              <!-- Agent 模式：执行计划（长任务才有） -->
+              <div v-if="msg.planSteps && msg.planSteps.length" class="ai-agent__plan">
+                <p class="ai-agent__plan-label">
+                  <Icon icon="ep:list" :size="13" />
+                  执行计划（{{ msg.planSteps.length }} 步）
+                </p>
+                <ol class="ai-agent__plan-list">
+                  <li v-for="(s, i) in msg.planSteps" :key="i">{{ s }}</li>
+                </ol>
+              </div>
+
               <!-- Agent 模式：工具调用链（学豆包的「工作过程」展示） -->
               <div v-if="msg.toolCalls && msg.toolCalls.length" class="ai-agent__tools">
                 <p class="ai-agent__tools-label">
@@ -125,7 +139,9 @@
                 </p>
                 <div v-for="(t, i) in msg.toolCalls" :key="i" class="ai-agent__tool">
                   <span class="ai-agent__tool-name">{{ toolLabel(t.toolName) }}</span>
-                  <span class="ai-agent__tool-time">{{ t.elapsedMs }}ms</span>
+                  <span class="ai-agent__tool-time">
+                    {{ t.result ? `${t.elapsedMs}ms` : '执行中…' }}
+                  </span>
                 </div>
               </div>
             </template>
@@ -249,6 +265,7 @@
 
 <script lang="ts" setup>
 import * as AiApi from '@/api/ai'
+import { ElMessageBox } from 'element-plus'
 
 defineOptions({ name: 'AiQa' })
 
@@ -312,6 +329,10 @@ interface Msg {
   totalTokens?: number
   iterations?: number
   traceId?: string
+  /** 流式状态（W8-P16）：执行计划步骤 */
+  planSteps?: string[]
+  /** 流式中：是否还在生成 */
+  streaming?: boolean
 }
 
 const messages = ref<Msg[]>([])
@@ -467,26 +488,10 @@ const doAsk = async (q: string) => {
 
   try {
     if (mode.value === 'agent') {
-      // Agent 模式：模型自主选工具
-      const res = (await AiApi.askAgent({
-        question: effectiveQuestion,
-        sessionId: activeSessionId.value
-      })) as unknown as AiApi.AgentAnswerResp
-
-      activeSessionId.value = res.sessionId
-      messages.value.push({
-        role: 'assistant',
-        content: res.content || '',
-        rejected: res.degraded,
-        rejectReason: res.degraded ? '智能体处理异常，已返回兜底结果' : undefined,
-        toolCalls: res.toolCalls,
-        latencyMs: res.latencyMs,
-        totalTokens: res.totalTokens,
-        iterations: res.iterations,
-        traceId: res.traceId
-      })
+      // Agent 模式：走 SSE 流式，实时展示计划/工具/文本
+      await askAgentByStream(effectiveQuestion)
     } else {
-      // RAG 模式：纯知识库检索
+      // RAG 模式：纯知识库检索（一次性返回，本身很快）
       const res = (await AiApi.askQuestion({
         question: effectiveQuestion,
         sessionId: activeSessionId.value
@@ -522,6 +527,98 @@ const doAsk = async (q: string) => {
     asking.value = false
     scrollToBottom()
   }
+}
+
+/**
+ * Agent 流式执行（W8-P16，P4）
+ *
+ * 先插入一条空的 assistant 消息占位，然后随事件不断更新它——
+ * 这样用户能看到「计划 → 调工具 → 文字逐字出现」的完整过程。
+ */
+const askAgentByStream = async (q: string) => {
+  // 占位消息（流式更新目标）
+  const placeholder: Msg = {
+    role: 'assistant',
+    content: '',
+    streaming: true,
+    planSteps: [],
+    toolCalls: []
+  }
+  messages.value.push(placeholder)
+  const idx = messages.value.length - 1
+  const msg = messages.value[idx]
+
+  const ctrl = new AbortController()
+
+  await AiApi.askAgentStream(
+    { question: q, sessionId: activeSessionId.value },
+    {
+      onPlan: (steps) => {
+        msg.planSteps = steps
+        scrollToBottom()
+      },
+      onToolStart: (toolName, args) => {
+        msg.toolCalls = [...(msg.toolCalls || []), {
+          toolName,
+          arguments: args,
+          result: '',
+          elapsedMs: 0
+        }]
+        scrollToBottom()
+      },
+      onToolResult: (toolName, result, elapsedMs) => {
+        // 回填最后一个同名且还没结果的调用
+        const list = msg.toolCalls || []
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i].toolName === toolName && !list[i].result) {
+            list[i] = { ...list[i], result, elapsedMs }
+            break
+          }
+        }
+        msg.toolCalls = [...list]
+        scrollToBottom()
+      },
+      onConfirm: async (confirmationId, toolName, confirmMessage) => {
+        // 高危操作：弹窗等用户决定
+        try {
+          await ElMessageBox.confirm(
+            `${confirmMessage || '该操作需要确认'}\n\n工具：${toolLabel(toolName)}`,
+            '需要你确认',
+            { confirmButtonText: '批准执行', cancelButtonText: '拒绝', type: 'warning' }
+          )
+          await AiApi.submitConfirmation(confirmationId, true)
+        } catch {
+          await AiApi.submitConfirmation(confirmationId, false)
+        }
+      },
+      onDelta: (text) => {
+        msg.content += text
+        scrollToBottom()
+      },
+      onDone: (result) => {
+        msg.content = result.content || msg.content
+        msg.streaming = false
+        msg.traceId = result.traceId
+        msg.iterations = result.iterations
+        msg.totalTokens = result.totalTokens
+        msg.latencyMs = result.latencyMs
+        msg.rejected = result.degraded
+        if (result.degraded) {
+          msg.rejectReason = '智能体处理异常，已返回兜底结果'
+        }
+        if (result.sessionId) {
+          activeSessionId.value = result.sessionId
+        }
+        scrollToBottom()
+      },
+      onError: (message) => {
+        msg.streaming = false
+        msg.rejected = true
+        msg.rejectReason = message
+      }
+    },
+    ctrl.signal
+  )
 }
 
 // ────────────────────── 展示辅助 ──────────────────────
@@ -986,6 +1083,59 @@ onMounted(async () => {
   font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
   font-size: 10.5px;
   color: var(--muted);
+}
+
+/* 执行计划（W8-P16） */
+.ai-agent__plan {
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+
+.ai-agent__plan-label {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  color: var(--quarry);
+}
+
+.ai-agent__plan-list {
+  padding-left: 20px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.8;
+  color: var(--ink);
+
+  li::marker {
+    color: var(--muted);
+    font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+  }
+}
+
+/* 流式光标：生成中显示闪烁竖线 */
+.ai-agent__cursor {
+  display: inline-block;
+  width: 2px;
+  height: 14px;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: ai-agent-blink 1s step-end infinite;
+}
+
+@keyframes ai-agent-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0;
+  }
 }
 
 /* 工具调用链（学豆包的「思考过程」） */

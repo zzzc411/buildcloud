@@ -215,3 +215,149 @@ export const parseAttachment = async (file: File) => {
     timeout: 120000
   })
 }
+
+// ============================================================
+// SSE 流式（W8-P16，P4）
+//
+// 【为什么不用 EventSource】
+//   1. EventSource 只支持 GET，我们的问答是 POST（要传 question/sessionId）
+//   2. EventSource 不能自定义 Header（带不了 Authorization）
+//   所以用 fetch + ReadableStream 手动解析 SSE 帧。
+// ============================================================
+
+/** SSE 事件类型 */
+export type AgentEventType =
+  | 'plan'
+  | 'tool_start'
+  | 'tool_result'
+  | 'confirm'
+  | 'delta'
+  | 'done'
+  | 'error'
+
+/** SSE 事件回调 */
+export interface AgentStreamHandlers {
+  onPlan?: (steps: string[]) => void
+  onToolStart?: (toolName: string, args: string) => void
+  onToolResult?: (toolName: string, result: string, elapsedMs: number) => void
+  onConfirm?: (confirmationId: string, toolName: string, message: string) => void
+  onDelta?: (text: string) => void
+  onDone?: (result: any) => void
+  onError?: (message: string) => void
+}
+
+/**
+ * Agent 流式问答（SSE）
+ *
+ * @param data     请求体 { question, sessionId }
+ * @param handlers 事件回调
+ * @param signal   用于中途取消（AbortController）
+ */
+export const askAgentStream = async (
+  data: { question: string; sessionId?: number },
+  handlers: AgentStreamHandlers,
+  signal?: AbortSignal
+) => {
+  // 拿 token 与租户（与 config/axios/service.ts 的拦截器同一套来源）
+  const { getAccessToken, getTenantId } = await import('@/utils/auth')
+  const tenantId = getTenantId() || '1'
+
+  const resp = await fetch('/admin-api/buildcloud-ai/qa/agent/stream', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${getAccessToken()}`,
+      'tenant-id': String(tenantId || '1')
+    },
+    body: JSON.stringify(data),
+    signal
+  })
+
+  if (!resp.ok || !resp.body) {
+    handlers.onError?.(`HTTP ${resp.status}`)
+    return
+  }
+
+  const reader = resp.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+
+  // 逐块读，按 SSE 帧格式（\n\n 分隔）切分
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) {
+      break
+    }
+    buffer += decoder.decode(value, { stream: true })
+
+    // SSE 帧以空行分隔
+    let idx: number
+    while ((idx = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, idx)
+      buffer = buffer.slice(idx + 2)
+      dispatchSseFrame(frame, handlers)
+    }
+  }
+}
+
+/** 解析单帧并分发 */function dispatchSseFrame(frame: string, handlers: AgentStreamHandlers) {
+  let event = 'message'
+  const dataLines: string[] = []
+
+  for (const line of frame.split('\n')) {
+    const t = line.trim()
+    if (t.startsWith('event:')) {
+      event = t.slice(6).trim()
+    } else if (t.startsWith('data:')) {
+      dataLines.push(t.slice(5).trim())
+    }
+  }
+  if (dataLines.length === 0) {
+    return
+  }
+
+  let payload: any
+  try {
+    payload = JSON.parse(dataLines.join('\n'))
+  } catch {
+    return
+  }
+
+  switch (event) {
+    case 'plan':
+      handlers.onPlan?.(payload.steps || [])
+      break
+    case 'tool_start':
+      handlers.onToolStart?.(payload.toolName, payload.arguments)
+      break
+    case 'tool_result':
+      handlers.onToolResult?.(payload.toolName, payload.result, payload.elapsedMs)
+      break
+    case 'confirm':
+      handlers.onConfirm?.(payload.confirmationId, payload.toolName, payload.message)
+      break
+    case 'delta':
+      handlers.onDelta?.(payload.text || '')
+      break
+    case 'done':
+      handlers.onDone?.(payload)
+      break
+    case 'error':
+      handlers.onError?.(payload.message || '未知错误')
+      break
+  }
+}
+
+/**
+ * 提交高危操作确认
+ *
+ * @param confirmationId 确认编号（从 confirm 事件拿到）
+ * @param approved       true=批准执行，false=拒绝
+ */
+export const submitConfirmation = async (confirmationId: string, approved: boolean) => {
+  return await request.post({
+    url: '/buildcloud-ai/qa/agent/confirm',
+    params: { confirmationId, approved }
+  })
+}
