@@ -51,14 +51,20 @@ export interface AiDocVO {
 }
 
 /**
- * 提问
+ * 提问（纯 RAG 模式）
  *
  * 后端：POST /buildcloud-ai/qa/ask
  *
  * 注意超时：RAG 链路 = 嵌入(150ms) + 检索(30ms) + LLM(500-2000ms)，
  * 默认 10 秒可能不够，这里显式放宽到 60 秒。
+ *
+ * sessionId 传空则后端自动新建会话；传值则续聊（多轮记忆靠它）。
  */
-export const askQuestion = async (data: { question: string; docIds?: number[] }) => {
+export const askQuestion = async (data: {
+  question: string
+  docIds?: number[]
+  sessionId?: number
+}) => {
   return await request.post({
     url: '/buildcloud-ai/qa/ask',
     data,
@@ -95,4 +101,88 @@ export const deleteDoc = async (id: number) => {
 /** 健康检查（用于页面显示服务状态） */
 export const checkAiHealth = async () => {
   return await request.get({ url: '/buildcloud-ai/health' })
+}
+
+// ============================================================
+// 会话管理（W8-P14）
+//
+// 【为什么之前缺这三个方法】
+//   W8-P11 做页面时只做了「单次问答」，会话是前端内存维护的假数据；
+//   W8-P12 后端补齐了会话持久化（bc_ai_chat_session / message 有 23 条真实记录），
+//   但前端一直没接——导致「刷新丢会话」「历史记录不显示」。
+// ============================================================
+
+/** 会话摘要 */
+export interface ChatSessionVO {
+  id: number
+  sessionNo: string
+  title: string
+  messageCount: number
+  totalTokens: number
+  createTime: string
+}
+
+/** 会话消息 */
+export interface ChatMessageVO {
+  id: number
+  role: string
+  content: string
+  rejected: boolean
+  rejectReason: string
+  latencyMs: number
+  createTime: string
+}
+
+/** Agent 回答（带工具调用明细） */
+export interface AgentAnswerResp {
+  content: string
+  sessionId: number
+  traceId: string
+  iterations: number
+  toolInvocations: number
+  toolCalls: Array<{
+    toolName: string
+    arguments: string
+    result: string
+    elapsedMs: number
+  }>
+  degraded: boolean
+  latencyMs: number
+  totalTokens: number
+  promptVersion: string
+  compressLevel: string
+}
+
+/** 我的会话列表（按时间倒序） */
+export const getSessionList = async (limit = 20) => {
+  return await request.get({
+    url: '/buildcloud-ai/qa/session/list',
+    params: { limit }
+  })
+}
+
+/** 某会话的历史消息 */
+export const getSessionMessages = async (sessionId: number, limit = 50) => {
+  return await request.get({
+    url: '/buildcloud-ai/qa/session/messages',
+    params: { sessionId, limit }
+  })
+}
+
+/**
+ * Agent 智能问答
+ *
+ * 与 askQuestion 的区别：模型会自主选择工具（知识库/项目/库存/申领单）并可能多轮调用。
+ * 超时给到 120 秒——多轮工具调用 + 上下文压缩可能比单轮慢很多。
+ */
+export const askAgent = async (data: {
+  question: string
+  sessionId?: number
+  docIds?: number[]
+}) => {
+  return await request.post({
+    url: '/buildcloud-ai/qa/agent',
+    data,
+    timeout: 120000
+  })
 }

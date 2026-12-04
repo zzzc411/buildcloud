@@ -1,52 +1,83 @@
 <template>
-  <div class="ai-qa">
-    <!-- 左侧：会话列表 -->
-    <aside class="ai-qa__sessions">
-      <button class="ai-qa__new" @click="startNewSession">
-        <Icon icon="ep:plus" :size="14" />
+  <div class="ai-agent">
+    <!-- ══════════ 左侧：会话栏 ══════════ -->
+    <aside class="ai-agent__sidebar">
+      <!-- 品牌区（对应豆包左上角） -->
+      <div class="ai-agent__brand">
+        <span class="ai-agent__brand-mark">筑</span>
+        <span class="ai-agent__brand-text">超级智能体</span>
+      </div>
+
+      <button class="ai-agent__new" @click="startNewSession">
+        <Icon icon="ep:edit-pen" :size="15" />
         <span>新对话</span>
       </button>
 
-      <div v-if="sessions.length === 0" class="ai-qa__session-empty">还没有对话</div>
+      <!-- 最近会话 -->
+      <div class="ai-agent__section">
+        <p class="ai-agent__section-label">最近</p>
 
-      <ul v-else class="ai-qa__session-list">
-        <li
-          v-for="s in sessions"
-          :key="s.id"
-          :class="['ai-qa__session', { 'is-active': s.id === activeSessionId }]"
-          @click="activeSessionId = s.id"
-        >
-          <span class="ai-qa__session-title">{{ s.title }}</span>
-          <span class="ai-qa__session-time">{{ s.time }}</span>
-        </li>
-      </ul>
+        <div v-if="sessionLoading" class="ai-agent__hint">加载中…</div>
+        <div v-else-if="sessions.length === 0" class="ai-agent__hint">还没有对话记录</div>
+
+        <ul v-else class="ai-agent__session-list">
+          <li
+            v-for="s in sessions"
+            :key="s.id"
+            :class="['ai-agent__session', { 'is-active': s.id === activeSessionId }]"
+            @click="switchSession(s)"
+          >
+            <Icon icon="ep:chat-dot-round" :size="14" class="ai-agent__session-icon" />
+            <span class="ai-agent__session-title">{{ s.title }}</span>
+            <span class="ai-agent__session-count">{{ s.messageCount }}</span>
+          </li>
+        </ul>
+      </div>
+
+      <!-- 底部：知识库入口（原「知识库问答」的位置，改为工具入口） -->
+      <div class="ai-agent__footer">
+        <button class="ai-agent__footer-btn" @click="docDialogVisible = true">
+          <Icon icon="ep:files" :size="15" />
+          <span>知识库</span>
+          <span class="ai-agent__badge">{{ docTotal }}</span>
+        </button>
+      </div>
     </aside>
 
-    <!-- 中间：对话区 -->
-    <main class="ai-qa__main">
-      <header class="ai-qa__header">
-        <div>
-          <h1 class="ai-qa__title">知识库问答</h1>
-          <p class="ai-qa__subtitle">
-            基于工程规范作答，每条结论都给出出处
-          </p>
+    <!-- ══════════ 中间：对话区 ══════════ -->
+    <main class="ai-agent__main">
+      <!-- 顶栏模式切换（对应豆包中间的胶囊） -->
+      <header class="ai-agent__header">
+        <div class="ai-agent__mode-switch">
+          <button
+            :class="['ai-agent__mode', { 'is-active': mode === 'rag' }]"
+            @click="switchMode('rag')"
+          >
+            知识库问答
+          </button>
+          <button
+            :class="['ai-agent__mode', { 'is-active': mode === 'agent' }]"
+            @click="switchMode('agent')"
+          >
+            智能体工作
+          </button>
         </div>
-        <button class="ai-qa__docs-btn" @click="docDialogVisible = true">
-          <Icon icon="ep:files" :size="14" />
-          <span>知识库 {{ docTotal }} 份</span>
-        </button>
+
+        <span class="ai-agent__mode-hint">{{ modeHint }}</span>
       </header>
 
-      <!-- 对话消息 -->
-      <div ref="scrollRef" class="ai-qa__messages">
-        <!-- 空状态：给示例问题，不是「暂无数据」 -->
-        <div v-if="currentMessages.length === 0" class="ai-qa__empty">
-          <p class="ai-qa__empty-lead">问一条规范，不必翻 PDF</p>
-          <div class="ai-qa__samples">
+      <!-- 消息区 -->
+      <div ref="scrollRef" class="ai-agent__messages">
+        <!-- 空状态：大标题 + 推荐问题（学豆包） -->
+        <div v-if="messages.length === 0" class="ai-agent__welcome">
+          <h1 class="ai-agent__welcome-title">有什么我能帮你的吗？</h1>
+          <p class="ai-agent__welcome-sub">{{ welcomeSub }}</p>
+
+          <div class="ai-agent__samples">
             <button
-              v-for="q in sampleQuestions"
+              v-for="q in currentSamples"
               :key="q"
-              class="ai-qa__sample"
+              class="ai-agent__sample"
               @click="askDirectly(q)"
             >
               {{ q }}
@@ -54,138 +85,101 @@
           </div>
         </div>
 
-        <!-- 消息列表 -->
+        <!-- 消息 -->
         <div
-          v-for="(msg, idx) in currentMessages"
+          v-for="(msg, idx) in messages"
           :key="idx"
-          :class="['ai-qa__msg', `ai-qa__msg--${msg.role}`]"
+          :class="['ai-agent__msg', `ai-agent__msg--${msg.role}`]"
         >
-          <!-- 用户问题 -->
-          <div v-if="msg.role === 'user'" class="ai-qa__bubble ai-qa__bubble--user">
+          <!-- 用户 -->
+          <div v-if="msg.role === 'user'" class="ai-agent__bubble">
             {{ msg.content }}
           </div>
 
-          <!-- AI 回答 -->
-          <div v-else class="ai-qa__answer">
+          <!-- 助手 -->
+          <div v-else class="ai-agent__answer">
             <!-- 拒答 -->
-            <div v-if="msg.rejected" class="ai-qa__reject">
-              <Icon icon="ep:info-filled" :size="16" class="ai-qa__reject-icon" />
-              <div>
-                <p class="ai-qa__reject-title">知识库里没找到这条规定</p>
-                <p class="ai-qa__reject-desc">{{ msg.rejectReason || '请换个说法，或先上传相关规范' }}</p>
-              </div>
+            <div v-if="msg.rejected" class="ai-agent__reject">
+              <Icon icon="ep:info-filled" :size="15" />
+              <span>{{ msg.rejectReason || '没有找到相关内容' }}</span>
             </div>
 
-            <!-- 正常回答 -->
             <template v-else>
-              <div class="ai-qa__content" v-html="renderAnswer(msg.content)" />
+              <div class="ai-agent__content" v-html="renderContent(msg.content)" />
 
-              <!-- 签名元素：引用卡 -->
-              <div v-if="msg.references && msg.references.length" class="ai-qa__refs">
-                <p class="ai-qa__refs-label">出处</p>
-                <div
-                  v-for="ref in msg.references"
-                  :key="ref.chunkId"
-                  class="ai-qa__ref"
-                  @click="highlightChunk(ref)"
-                >
-                  <div class="ai-qa__ref-head">
-                    <span class="ai-qa__ref-index">{{ ref.index }}</span>
-                    <span class="ai-qa__ref-name">{{ docNameOf(ref.docId) }}</span>
-                  </div>
-                  <p class="ai-qa__ref-snippet">{{ ref.snippet }}</p>
-                  <div class="ai-qa__ref-foot">
-                    <span>第 {{ ref.chunkIndex + 1 }} 块</span>
-                    <span class="ai-qa__ref-score">相关度 {{ (ref.score ?? 0).toFixed(3) }}</span>
-                  </div>
+              <!-- RAG 模式：引用卡 -->
+              <div v-if="msg.references && msg.references.length" class="ai-agent__refs">
+                <p class="ai-agent__refs-label">出处</p>
+                <div v-for="ref in msg.references" :key="ref.chunkId" class="ai-agent__ref">
+                  <span class="ai-agent__ref-idx">{{ ref.index }}</span>
+                  <span class="ai-agent__ref-text">{{ ref.snippet }}</span>
+                  <span class="ai-agent__ref-score">{{ (ref.score ?? 0).toFixed(3) }}</span>
+                </div>
+              </div>
+
+              <!-- Agent 模式：工具调用链（学豆包的「工作过程」展示） -->
+              <div v-if="msg.toolCalls && msg.toolCalls.length" class="ai-agent__tools">
+                <p class="ai-agent__tools-label">
+                  <Icon icon="ep:connection" :size="13" />
+                  调用了 {{ msg.toolCalls.length }} 个工具
+                </p>
+                <div v-for="(t, i) in msg.toolCalls" :key="i" class="ai-agent__tool">
+                  <span class="ai-agent__tool-name">{{ toolLabel(t.toolName) }}</span>
+                  <span class="ai-agent__tool-time">{{ t.elapsedMs }}ms</span>
                 </div>
               </div>
             </template>
 
-            <div class="ai-qa__meta">
-              {{ msg.latencyMs }}ms · {{ msg.totalTokens }} tokens
+            <!-- 底部元信息 -->
+            <div class="ai-agent__meta">
+              <span>{{ msg.latencyMs }}ms</span>
+              <span v-if="msg.totalTokens">· {{ msg.totalTokens }} tokens</span>
+              <span v-if="mode === 'agent' && msg.iterations">· {{ msg.iterations }} 轮</span>
+              <span v-if="msg.traceId" class="ai-agent__trace" :title="msg.traceId">
+                · {{ msg.traceId.slice(0, 8) }}
+              </span>
             </div>
           </div>
         </div>
 
         <!-- 加载中 -->
-        <div v-if="asking" class="ai-qa__loading">
-          <span class="ai-qa__dot" />
-          <span class="ai-qa__dot" />
-          <span class="ai-qa__dot" />
-          <span class="ai-qa__loading-text">正在检索知识库…</span>
+        <div v-if="asking" class="ai-agent__loading">
+          <span class="ai-agent__dot" />
+          <span class="ai-agent__dot" />
+          <span class="ai-agent__dot" />
+          <span>{{ mode === 'agent' ? '智能体正在思考…' : '正在检索知识库…' }}</span>
         </div>
       </div>
 
-      <!-- 提问框 -->
-      <footer class="ai-qa__composer">
-        <textarea
-          v-model="question"
-          class="ai-qa__input"
-          :disabled="asking"
-          placeholder="问一条规范，例如：混凝土浇筑后多久开始养护"
-          rows="2"
-          @keydown.enter.exact.prevent="handleAsk"
-        />
-        <button
-          class="ai-qa__send"
-          :disabled="asking || !question.trim()"
-          @click="handleAsk"
-        >
-          {{ asking ? '检索中…' : '提问' }}
-        </button>
+      <!-- 输入区（学豆包的宽大输入框） -->
+      <footer class="ai-agent__composer">
+        <div class="ai-agent__input-wrap">
+          <textarea
+            v-model="question"
+            class="ai-agent__input"
+            :disabled="asking"
+            :placeholder="inputPlaceholder"
+            rows="1"
+            @keydown.enter.exact.prevent="handleAsk"
+            @input="autoGrow"
+          />
+          <button
+            class="ai-agent__send"
+            :disabled="asking || !question.trim()"
+            @click="handleAsk"
+          >
+            <Icon :icon="asking ? 'ep:loading' : 'ep:promotion'" :size="17" />
+          </button>
+        </div>
+        <p class="ai-agent__composer-hint">
+          {{ mode === 'rag' ? '纯知识库检索，响应快' : '可查项目/库存/申领单，支持多轮工具调用' }}
+        </p>
       </footer>
     </main>
 
-    <!-- 右侧：检索详情（RAG 不应该是黑盒） -->
-    <aside class="ai-qa__retrieval">
-      <p class="ai-qa__panel-title">检索详情</p>
-
-      <template v-if="lastRetrieval">
-        <div class="ai-qa__stat-row">
-          <span class="ai-qa__stat">
-            <em>{{ lastRetrieval.candidateCount }}</em>
-            <small>召回</small>
-          </span>
-          <span class="ai-qa__stat">
-            <em>{{ lastRetrieval.usedCount }}</em>
-            <small>送入 LLM</small>
-          </span>
-          <span class="ai-qa__stat">
-            <em>{{ (lastRetrieval.topScore ?? 0).toFixed(2) }}</em>
-            <small>最高分</small>
-          </span>
-        </div>
-
-        <p class="ai-qa__panel-note">
-          检索耗时 {{ lastRetrieval.retrievalMs }}ms
-          <template v-if="lastRetrieval.belowThreshold"> · 低于阈值，触发拒答</template>
-        </p>
-
-        <div class="ai-qa__chunk-list">
-          <div
-            v-for="ref in lastReferences"
-            :key="ref.chunkId"
-            :class="['ai-qa__chunk', { 'is-active': activeChunkId === ref.chunkId }]"
-            @click="activeChunkId = ref.chunkId"
-          >
-            <div class="ai-qa__chunk-head">
-              <span class="ai-qa__chunk-id">#{{ ref.chunkIndex + 1 }}</span>
-              <span class="ai-qa__chunk-score">{{ (ref.score ?? 0).toFixed(3) }}</span>
-            </div>
-            <p class="ai-qa__chunk-text">{{ ref.snippet }}</p>
-          </div>
-        </div>
-      </template>
-
-      <p v-else class="ai-qa__panel-empty">
-        提一个问题后，这里会显示召回了哪些段落、相关度多少
-      </p>
-    </aside>
-
-    <!-- 知识库管理弹窗 -->
+    <!-- ══════════ 知识库弹窗 ══════════ -->
     <Dialog v-model="docDialogVisible" title="知识库" width="720">
-      <div class="ai-qa__doc-toolbar">
+      <div class="ai-agent__doc-toolbar">
         <el-upload
           :show-file-list="false"
           :before-upload="handleUpload"
@@ -195,20 +189,20 @@
             {{ uploading ? '上传并向量化中…' : '上传文档' }}
           </el-button>
         </el-upload>
-        <span class="ai-qa__doc-hint">支持 txt / md / pdf / docx</span>
+        <span class="ai-agent__doc-hint">支持 txt / md / pdf / docx</span>
       </div>
 
       <el-table v-loading="docLoading" :data="docList" size="small" class="mt-12px">
-        <el-table-column label="文档名称" prop="name" min-width="220" show-overflow-tooltip />
-        <el-table-column label="状态" align="center" width="110">
+        <el-table-column label="文档名称" prop="name" min-width="240" show-overflow-tooltip />
+        <el-table-column label="状态" align="center" width="100">
           <template #default="scope">
             <el-tag :type="docStatusTag(scope.row.status)" size="small">
               {{ docStatusLabel(scope.row.status) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="分块数" align="right" prop="chunkCount" width="90" />
-        <el-table-column label="操作" align="center" width="80">
+        <el-table-column label="分块" align="right" prop="chunkCount" width="80" />
+        <el-table-column label="操作" align="center" width="70">
           <template #default="scope">
             <el-button link size="small" type="danger" @click="handleDocDelete(scope.row.id)">
               删除
@@ -231,83 +225,118 @@ defineOptions({ name: 'AiQa' })
 
 const message = useMessage()
 
-// ---------------- 状态 ----------------
-const question = ref('')
-const asking = ref(false)
-const scrollRef = ref<HTMLElement>()
+// ────────────────────── 模式 ──────────────────────
+type Mode = 'rag' | 'agent'
+const mode = ref<Mode>('rag')
 
+const modeHint = computed(() =>
+  mode.value === 'rag' ? '纯 RAG 检索 · 快' : 'Agent 循环 · 可调工具'
+)
+
+const welcomeSub = computed(() =>
+  mode.value === 'rag'
+    ? '基于建筑工程规范知识库作答，每条结论都给出出处'
+    : '可以查规范、查项目、查库存、查申领单，自己决定用什么工具'
+)
+
+const inputPlaceholder = computed(() =>
+  mode.value === 'rag'
+    ? '问一条规范，例如：混凝土浇筑后多久开始养护'
+    : '试试问：项目 8001 的库存还有多少？'
+)
+
+const currentSamples = computed(() =>
+  mode.value === 'rag' ? RAG_SAMPLES : AGENT_SAMPLES
+)
+
+const RAG_SAMPLES = [
+  '灌注桩每浇筑多少立方米留置一组试件？',
+  '标准养护室的温度和湿度要求是多少？',
+  '袋装水泥多少吨为一批？',
+  '隐蔽工程覆盖前必须经过谁验收？'
+]
+
+const AGENT_SAMPLES = [
+  '项目 8001 的库存还有多少？',
+  '帮我查一下有哪些执行中的项目',
+  '灌注桩试件留置数量有什么规定？',
+  '你好，你能做什么？'
+]
+
+// ────────────────────── 消息 ──────────────────────
 interface Msg {
   role: 'user' | 'assistant'
   content: string
   rejected?: boolean
   rejectReason?: string
   references?: AiApi.QaReference[]
-  retrieval?: AiApi.QaRetrievalSummary
+  toolCalls?: AiApi.AgentAnswerResp['toolCalls']
   latencyMs?: number
   totalTokens?: number
+  iterations?: number
+  traceId?: string
 }
 
-interface Session {
-  id: number
-  title: string
-  time: string
-  messages: Msg[]
-}
+const messages = ref<Msg[]>([])
+const question = ref('')
+const asking = ref(false)
+const scrollRef = ref<HTMLElement>()
 
-const sessions = ref<Session[]>([])
-const activeSessionId = ref<number>(0)
-let sessionSeq = 1
+// ────────────────────── 会话 ──────────────────────
+const sessions = ref<AiApi.ChatSessionVO[]>([])
+const sessionLoading = ref(false)
+const activeSessionId = ref<number>()
 
-const activeChunkId = ref<number>()
-
-// 示例问题：直接取自知识库真实内容，确保点了能答上来
-const sampleQuestions = [
-  '混凝土浇筑后多久开始养护？养护时间要求是多少？',
-  '钢筋复检多少吨为一批？',
-  '水泥袋装和散装分别多少吨抽检一次？',
-  '隐蔽工程覆盖前必须经过谁验收？'
-]
-
-const currentSession = computed(() =>
-  sessions.value.find((s) => s.id === activeSessionId.value)
-)
-const currentMessages = computed(() => currentSession.value?.messages ?? [])
-
-/** 最近一次回答的检索详情（右侧面板用） */
-const lastAssistantMsg = computed(() => {
-  const msgs = currentMessages.value
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    if (msgs[i].role === 'assistant') {
-      return msgs[i]
-    }
+/** 加载会话列表（修复「会话不显示」的核心） */
+const loadSessions = async () => {
+  sessionLoading.value = true
+  try {
+    const data = (await AiApi.getSessionList(30)) as unknown as AiApi.ChatSessionVO[]
+    sessions.value = Array.isArray(data) ? data : []
+  } catch {
+    sessions.value = []
+  } finally {
+    sessionLoading.value = false
   }
-  return null
-})
-const lastRetrieval = computed(() => lastAssistantMsg.value?.retrieval)
-const lastReferences = computed(() => lastAssistantMsg.value?.references ?? [])
+}
 
-// ---------------- 会话管理 ----------------
+/** 切换会话：拉取历史消息 */
+const switchSession = async (s: AiApi.ChatSessionVO) => {
+  if (s.id === activeSessionId.value) {
+    return
+  }
+  activeSessionId.value = s.id
+  try {
+    const list = (await AiApi.getSessionMessages(s.id, 50)) as unknown as AiApi.ChatMessageVO[]
+    messages.value = (Array.isArray(list) ? list : []).map((m) => ({
+      role: m.role === 'user' ? 'user' : 'assistant',
+      content: m.content,
+      rejected: m.rejected,
+      rejectReason: m.rejectReason,
+      latencyMs: m.latencyMs
+    }))
+    scrollToBottom()
+  } catch {
+    messages.value = []
+  }
+}
+
+/** 新对话：清空当前会话上下文 */
 const startNewSession = () => {
-  const id = sessionSeq++
-  sessions.value.unshift({
-    id,
-    title: '新对话',
-    time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-    messages: []
-  })
-  activeSessionId.value = id
+  activeSessionId.value = undefined
+  messages.value = []
+  question.value = ''
 }
 
-const ensureSession = (): Session => {
-  let s = currentSession.value
-  if (!s) {
-    startNewSession()
-    s = currentSession.value!
+const switchMode = (m: Mode) => {
+  if (m === mode.value) {
+    return
   }
-  return s
+  mode.value = m
+  // 切模式不中断历史展示，只是后续提问走不同接口
 }
 
-// ---------------- 提问 ----------------
+// ────────────────────── 提问 ──────────────────────
 const handleAsk = async () => {
   const q = question.value.trim()
   if (!q || asking.value) {
@@ -324,41 +353,91 @@ const askDirectly = async (q: string) => {
 }
 
 const doAsk = async (q: string) => {
-  const session = ensureSession()
-  session.messages.push({ role: 'user', content: q })
-
-  // 首条问题作为会话标题（截断到 14 字）
-  if (session.title === '新对话') {
-    session.title = q.length > 14 ? q.slice(0, 14) + '…' : q
-  }
-
+  messages.value.push({ role: 'user', content: q })
   question.value = ''
   asking.value = true
   scrollToBottom()
 
   try {
-    const res = (await AiApi.askQuestion({ question: q })) as unknown as AiApi.QaAnswerResp
-    session.messages.push({
-      role: 'assistant',
-      content: res.content || '',
-      rejected: res.rejected,
-      rejectReason: res.rejectReason,
-      references: res.references || [],
-      retrieval: res.retrieval,
-      latencyMs: res.latencyMs,
-      totalTokens: res.totalTokens
-    })
+    if (mode.value === 'agent') {
+      // Agent 模式：模型自主选工具
+      const res = (await AiApi.askAgent({
+        question: q,
+        sessionId: activeSessionId.value
+      })) as unknown as AiApi.AgentAnswerResp
+
+      activeSessionId.value = res.sessionId
+      messages.value.push({
+        role: 'assistant',
+        content: res.content || '',
+        rejected: res.degraded,
+        rejectReason: res.degraded ? '智能体处理异常，已返回兜底结果' : undefined,
+        toolCalls: res.toolCalls,
+        latencyMs: res.latencyMs,
+        totalTokens: res.totalTokens,
+        iterations: res.iterations,
+        traceId: res.traceId
+      })
+    } else {
+      // RAG 模式：纯知识库检索
+      const res = (await AiApi.askQuestion({
+        question: q,
+        sessionId: activeSessionId.value
+      })) as unknown as AiApi.QaAnswerResp
+
+      if ((res as any).sessionId) {
+        activeSessionId.value = (res as any).sessionId
+      }
+      messages.value.push({
+        role: 'assistant',
+        content: res.content || '',
+        rejected: res.rejected,
+        rejectReason: res.rejectReason,
+        references: res.references,
+        latencyMs: res.latencyMs,
+        totalTokens: res.totalTokens
+      })
+    }
+
+    // 每次提问后刷新会话列表（新会话会出现，旧会话的计数会更新）
+    await loadSessions()
   } catch (e: any) {
-    session.messages.push({
+    messages.value.push({
       role: 'assistant',
       content: '',
       rejected: true,
-      rejectReason: `检索失败：${e?.message || '请重试'}`
+      rejectReason: `请求失败：${e?.message || '请重试'}`
     })
   } finally {
     asking.value = false
     scrollToBottom()
   }
+}
+
+// ────────────────────── 展示辅助 ──────────────────────
+/** 把 [1][2] 渲染成角标，转义 HTML 防注入 */
+const renderContent = (text: string) => {
+  if (!text) {
+    return ''
+  }
+  const escaped = text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+  return escaped
+    .replace(/\[(\d+)\]/g, '<span class="ai-agent__cite">[$1]</span>')
+    .replace(/\n/g, '<br />')
+}
+
+/** 工具名转中文（给用户看的，不是技术名） */
+const toolLabel = (name: string) => {
+  const map: Record<string, string> = {
+    search_knowledge_base: '检索知识库',
+    query_project: '查询项目',
+    query_material_stock: '查询库存',
+    query_requisition: '查询申领单'
+  }
+  return map[name] || name
 }
 
 const scrollToBottom = () => {
@@ -369,26 +448,13 @@ const scrollToBottom = () => {
   })
 }
 
-/** 把回答里的 [1][2] 渲染成可点击的引用角标 */
-const renderAnswer = (text: string) => {
-  if (!text) {
-    return ''
-  }
-  // 先转义 HTML，避免模型输出注入；再处理引用编号与换行
-  const escaped = text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-  return escaped
-    .replace(/\[(\d+)\]/g, '<span class="ai-qa__cite">[$1]</span>')
-    .replace(/\n/g, '<br />')
+const autoGrow = (e: Event) => {
+  const el = e.target as HTMLTextAreaElement
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight, 120) + 'px'
 }
 
-const highlightChunk = (ref: AiApi.QaReference) => {
-  activeChunkId.value = ref.chunkId
-}
-
-// ---------------- 文档管理 ----------------
+// ────────────────────── 文档管理 ──────────────────────
 const docDialogVisible = ref(false)
 const docLoading = ref(false)
 const uploading = ref(false)
@@ -397,13 +463,6 @@ const docTotal = ref(0)
 
 const docStatusLabel = (s: number) => ['待向量化', '已向量化', '向量化失败'][s] ?? '未知'
 const docStatusTag = (s: number) => (['info', 'success', 'danger'] as const)[s] ?? 'info'
-
-const docNameMap = computed(() => {
-  const m: Record<number, string> = {}
-  docList.value.forEach((d) => (m[d.id] = d.name))
-  return m
-})
-const docNameOf = (docId: number) => docNameMap.value[docId] || `文档 #${docId}`
 
 const loadDocs = async () => {
   docLoading.value = true
@@ -426,7 +485,7 @@ const handleUpload = async (file: File) => {
     if (res?.status === 1) {
       message.success(`「${res.name}」已入库，${res.chunkCount} 个分块`)
     } else {
-      message.warning(`「${res?.name}」入库但向量化失败：${res?.failReason || '格式不支持'}`)
+      message.warning(`「${res?.name}」入库但向量化失败`)
     }
     await loadDocs()
   } catch (e: any) {
@@ -446,169 +505,245 @@ const handleDocDelete = async (id: number) => {
   } catch {}
 }
 
-// ---------------- 初始化 ----------------
+// ────────────────────── 初始化 ──────────────────────
 onMounted(async () => {
-  startNewSession()
-  await loadDocs()
+  await Promise.all([loadSessions(), loadDocs()])
 })
 </script>
 
 <style lang="scss" scoped>
 /*
- * AI 问答页样式
+ * 超级智能体页面
  *
- * 设计要点（见 docs/design/design-notes-ai-qa.md）：
- *   · 全局只有一个强调色 accent（#1F6FB2），其余靠灰度层次
- *   · 回答正文用无衬线，引用原文用等宽 —— 视觉上区分「模型说的」与「规范原文」
- *   · 三栏布局：会话 / 对话 / 检索详情，右侧常驻让 RAG 过程可见
+ * 视觉参照豆包（Doubao）：窄左栏 + 宽中区 + 居中大标题空状态 + 胶囊模式切换。
+ * 但只保留我们有实现的入口——豆包的新任务/工作台/定时任务/插件等一律不加。
+ *
+ * 配色：冷灰底 + 单蓝强调（与系统其余页面一致，不另起炉灶）
  */
-.ai-qa {
+.ai-agent {
   --ink: #141c24;
   --quarry: #5a6b7a;
-  --rule: #dde3e9;
+  --muted: #9aa5b1;
+  --rule: #e8ecf0;
   --paper: #fbfcfd;
   --accent: #1f6fb2;
+  --accent-soft: #eef4fa;
 
   display: flex;
   height: calc(100vh - 120px);
-  min-height: 520px;
+  min-height: 560px;
   overflow: hidden;
   background: var(--paper);
   border: 1px solid var(--rule);
-  border-radius: 4px;
+  border-radius: 6px;
 }
 
-/* ---------- 左侧：会话 ---------- */
-.ai-qa__sessions {
+/* ═════════ 左栏 ═════════ */
+.ai-agent__sidebar {
   display: flex;
-  flex: 0 0 220px;
+  flex: 0 0 232px;
   flex-direction: column;
-  padding: 16px 12px;
   background: #fff;
   border-right: 1px solid var(--rule);
 }
 
-.ai-qa__new {
+.ai-agent__brand {
   display: flex;
-  gap: 6px;
+  gap: 8px;
+  align-items: center;
+  padding: 16px 16px 12px;
+}
+
+.ai-agent__brand-mark {
+  display: flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
-  padding: 8px;
+  width: 24px;
+  height: 24px;
   font-size: 13px;
-  color: var(--accent);
+  font-weight: 600;
+  color: #fff;
+  background: var(--accent);
+  border-radius: 6px;
+}
+
+.ai-agent__brand-text {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ai-agent__new {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  margin: 0 12px 8px;
+  padding: 9px 12px;
+  font-size: 13px;
+  color: var(--ink);
   cursor: pointer;
-  background: #fff;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  transition: border-color 0.15s;
+  background: #f5f7f9;
+  border: none;
+  border-radius: 8px;
+  transition: background 0.15s;
 
   &:hover {
-    border-color: var(--accent);
+    background: #eef2f6;
   }
 }
 
-.ai-qa__session-empty {
-  padding: 24px 8px;
+.ai-agent__section {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 12px;
+  overflow-y: auto;
+}
+
+.ai-agent__section-label {
+  margin: 4px 0 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ai-agent__hint {
+  padding: 16px 4px;
   font-size: 12px;
-  color: var(--quarry);
+  color: var(--muted);
   text-align: center;
 }
 
-.ai-qa__session-list {
+.ai-agent__session-list {
   padding: 0;
-  margin: 12px 0 0;
-  overflow-y: auto;
+  margin: 0;
   list-style: none;
 }
 
-.ai-qa__session {
+.ai-agent__session {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  gap: 7px;
+  align-items: center;
   padding: 8px 10px;
   margin-bottom: 2px;
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: 7px;
 
   &:hover {
     background: #f5f7f9;
   }
 
   &.is-active {
-    background: #eef4fa;
+    background: var(--accent-soft);
   }
 }
 
-.ai-qa__session-title {
+.ai-agent__session-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.ai-agent__session-title {
+  flex: 1;
   overflow: hidden;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--ink);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.ai-qa__session-time {
-  font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
-  font-size: 11px;
-  color: var(--quarry);
+.ai-agent__session-count {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--muted);
 }
 
-/* ---------- 中间：对话 ---------- */
-.ai-qa__main {
+.ai-agent__footer {
+  padding: 10px 12px 14px;
+  border-top: 1px solid var(--rule);
+}
+
+.ai-agent__footer-btn {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  color: var(--quarry);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+
+  &:hover {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+}
+
+.ai-agent__badge {
+  padding: 1px 6px;
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--muted);
+  background: #f0f3f6;
+  border-radius: 8px;
+}
+
+/* ═════════ 中区 ═════════ */
+.ai-agent__main {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
 }
 
-.ai-qa__header {
+.ai-agent__header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  padding: 16px 20px;
+  gap: 14px;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 20px;
   border-bottom: 1px solid var(--rule);
 }
 
-.ai-qa__title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--ink);
+/* 胶囊模式切换（学豆包） */
+.ai-agent__mode-switch {
+  display: inline-flex;
+  padding: 3px;
+  background: #f2f5f8;
+  border-radius: 10px;
 }
 
-.ai-qa__subtitle {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--quarry);
-}
-
-.ai-qa__docs-btn {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  padding: 6px 10px;
-  font-size: 12px;
+.ai-agent__mode {
+  padding: 7px 20px;
+  font-size: 13px;
   color: var(--quarry);
   cursor: pointer;
-  background: #fff;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  transition: all 0.18s;
 
-  &:hover {
-    color: var(--accent);
-    border-color: var(--accent);
+  &.is-active {
+    color: var(--ink);
+    background: #fff;
+    box-shadow: 0 1px 3px rgb(20 28 36 / 8%);
   }
 }
 
-.ai-qa__messages {
+.ai-agent__mode-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.ai-agent__messages {
   flex: 1;
-  padding: 20px;
+  padding: 24px 32px;
   overflow-y: auto;
 }
 
-/* 空状态 */
-.ai-qa__empty {
+/* 空状态（学豆包：居中大标题） */
+.ai-agent__welcome {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -617,187 +752,194 @@ onMounted(async () => {
   text-align: center;
 }
 
-.ai-qa__empty-lead {
-  margin: 0 0 20px;
-  font-size: 15px;
+.ai-agent__welcome-title {
+  margin: 0 0 10px;
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.ai-agent__welcome-sub {
+  margin: 0 0 32px;
+  font-size: 13px;
   color: var(--quarry);
 }
 
-.ai-qa__samples {
+.ai-agent__samples {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
   width: 100%;
-  max-width: 420px;
+  max-width: 480px;
 }
 
-.ai-qa__sample {
-  padding: 10px 14px;
+.ai-agent__sample {
+  padding: 11px 16px;
   font-size: 13px;
   color: var(--ink);
   text-align: left;
   cursor: pointer;
   background: #fff;
   border: 1px solid var(--rule);
-  border-radius: 4px;
+  border-radius: 10px;
   transition: all 0.15s;
 
   &:hover {
     color: var(--accent);
     border-color: var(--accent);
+    box-shadow: 0 2px 8px rgb(31 111 178 / 8%);
   }
 }
 
 /* 消息 */
-.ai-qa__msg {
-  margin-bottom: 18px;
+.ai-agent__msg {
+  margin-bottom: 22px;
 }
 
-.ai-qa__bubble--user {
-  max-width: 78%;
+.ai-agent__bubble {
+  max-width: 76%;
   padding: 10px 14px;
   margin-left: auto;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--ink);
-  background: #eef4fa;
-  border-radius: 4px;
-}
-
-.ai-qa__answer {
-  max-width: 100%;
-}
-
-.ai-qa__content {
   font-size: 13.5px;
-  line-height: 1.75;
+  line-height: 1.65;
+  color: var(--ink);
+  background: var(--accent-soft);
+  border-radius: 10px 10px 3px 10px;
+}
+
+.ai-agent__content {
+  font-size: 14px;
+  line-height: 1.8;
   color: var(--ink);
 }
 
-/* 引用角标：唯一的强调色落点 */
-.ai-qa__content :deep(.ai-qa__cite) {
-  padding: 0 3px;
+.ai-agent__content :deep(.ai-agent__cite) {
+  padding: 0 2px;
   font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
   font-size: 11px;
   color: var(--accent);
   vertical-align: super;
 }
 
-/* 拒答：给方向而不是甩脸色 */
-.ai-qa__reject {
-  display: flex;
-  gap: 10px;
-  padding: 12px 14px;
-  background: #fdf8ed;
-  border: 1px solid #f0e0bd;
-  border-radius: 4px;
-}
-
-.ai-qa__reject-icon {
-  flex: none;
-  color: #b8860b;
-}
-
-.ai-qa__reject-title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.ai-qa__reject-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--quarry);
-}
-
-/* 签名元素：引用卡 */
-.ai-qa__refs {
+/* 引用 */
+.ai-agent__refs {
   margin-top: 14px;
 }
 
-.ai-qa__refs-label {
-  margin: 0 0 8px;
+.ai-agent__refs-label {
+  margin: 0 0 7px;
   font-size: 11px;
-  color: var(--quarry);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  color: var(--muted);
 }
 
-.ai-qa__ref {
-  padding: 10px 12px;
-  margin-bottom: 8px;
-  cursor: pointer;
-  background: #fff;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  transition: border-color 0.15s;
-
-  &:hover {
-    border-color: var(--accent);
-  }
-}
-
-.ai-qa__ref-head {
+.ai-agent__ref {
   display: flex;
   gap: 8px;
-  align-items: center;
+  align-items: flex-start;
+  padding: 9px 11px;
   margin-bottom: 6px;
+  background: #fff;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
 }
 
-.ai-qa__ref-index {
+.ai-agent__ref-idx {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
+  margin-top: 1px;
   font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
-  font-size: 11px;
+  font-size: 10.5px;
   color: #fff;
   background: var(--accent);
-  border-radius: 2px;
+  border-radius: 4px;
 }
 
-.ai-qa__ref-name {
+.ai-agent__ref-text {
+  flex: 1;
   overflow: hidden;
-  font-size: 12px;
-  color: var(--quarry);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ai-qa__ref-snippet {
-  padding: 8px 10px;
-  margin: 0;
   font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
   font-size: 11.5px;
-  line-height: 1.7;
-  color: var(--ink);
-  background: #f7f9fb;
-  border-radius: 3px;
+  line-height: 1.65;
+  color: var(--quarry);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 
-.ai-qa__ref-foot {
+.ai-agent__ref-score {
+  flex: none;
+  font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+/* 工具调用链（学豆包的「思考过程」） */
+.ai-agent__tools {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: #f7f9fb;
+  border-left: 2px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+}
+
+.ai-agent__tools-label {
   display: flex;
-  justify-content: space-between;
-  margin-top: 6px;
+  gap: 5px;
+  align-items: center;
+  margin: 0 0 7px;
   font-size: 11px;
   color: var(--quarry);
 }
 
-.ai-qa__ref-score {
-  font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+.ai-agent__tool {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 0;
+  font-size: 12px;
 }
 
-.ai-qa__meta {
-  margin-top: 6px;
+.ai-agent__tool-name {
+  color: var(--ink);
+}
+
+.ai-agent__tool-time {
   font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
-  font-size: 11px;
-  color: #9aa5b1;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.ai-agent__reject {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 11px 13px;
+  font-size: 12.5px;
+  color: var(--quarry);
+  background: #fdf8ed;
+  border: 1px solid #f0e0bd;
+  border-radius: 8px;
+}
+
+.ai-agent__meta {
+  display: flex;
+  gap: 4px;
+  margin-top: 7px;
+  font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.ai-agent__trace {
+  cursor: help;
 }
 
 /* 加载 */
-.ai-qa__loading {
+.ai-agent__loading {
   display: flex;
   gap: 6px;
   align-items: center;
@@ -805,12 +947,12 @@ onMounted(async () => {
   color: var(--quarry);
 }
 
-.ai-qa__dot {
+.ai-agent__dot {
   width: 4px;
   height: 4px;
   background: var(--accent);
   border-radius: 50%;
-  animation: ai-qa-bounce 1.2s infinite ease-in-out;
+  animation: ai-agent-bounce 1.2s infinite ease-in-out;
 
   &:nth-child(2) {
     animation-delay: 0.15s;
@@ -821,7 +963,7 @@ onMounted(async () => {
   }
 }
 
-@keyframes ai-qa-bounce {
+@keyframes ai-agent-bounce {
   0%,
   80%,
   100% {
@@ -836,179 +978,98 @@ onMounted(async () => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ai-qa__dot {
+  .ai-agent__dot {
     animation: none;
   }
 }
 
-.ai-qa__loading-text {
-  margin-left: 4px;
+/* ═════════ 输入区（学豆包的宽输入框）═════════ */
+.ai-agent__composer {
+  padding: 12px 32px 18px;
 }
 
-/* 提问框 */
-.ai-qa__composer {
+.ai-agent__input-wrap {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: flex-end;
-  padding: 14px 20px;
+  padding: 10px 12px;
   background: #fff;
-  border-top: 1px solid var(--rule);
-}
-
-.ai-qa__input {
-  flex: 1;
-  padding: 9px 12px;
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink);
-  resize: none;
   border: 1px solid var(--rule);
-  border-radius: 4px;
-  outline: none;
+  border-radius: 14px;
+  transition: border-color 0.15s, box-shadow 0.15s;
 
-  &:focus {
+  &:focus-within {
     border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgb(31 111 178 / 8%);
   }
 }
 
-.ai-qa__send {
+.ai-agent__input {
+  flex: 1;
+  max-height: 120px;
+  padding: 2px 0;
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink);
+  resize: none;
+  background: transparent;
+  border: none;
+  outline: none;
+}
+
+.ai-agent__send {
   flex: none;
-  padding: 9px 18px;
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
   color: #fff;
   cursor: pointer;
   background: var(--accent);
   border: none;
-  border-radius: 4px;
+  border-radius: 8px;
 
   &:disabled {
     cursor: not-allowed;
-    opacity: 0.45;
+    opacity: 0.35;
   }
 }
 
-/* ---------- 右侧：检索详情 ---------- */
-.ai-qa__retrieval {
-  flex: 0 0 300px;
-  padding: 16px;
-  overflow-y: auto;
-  background: #fff;
-  border-left: 1px solid var(--rule);
-}
-
-.ai-qa__panel-title {
-  margin: 0 0 14px;
+.ai-agent__composer-hint {
+  margin: 7px 0 0;
   font-size: 11px;
-  color: var(--quarry);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.ai-qa__stat-row {
-  display: flex;
-  gap: 8px;
-}
-
-.ai-qa__stat {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  align-items: center;
-  padding: 8px 4px;
-  background: #f7f9fb;
-  border-radius: 4px;
-
-  em {
-    font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
-    font-size: 16px;
-    font-style: normal;
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  small {
-    margin-top: 2px;
-    font-size: 10px;
-    color: var(--quarry);
-  }
-}
-
-.ai-qa__panel-note {
-  margin: 10px 0 14px;
-  font-size: 11px;
-  color: var(--quarry);
-}
-
-.ai-qa__chunk {
-  padding: 8px 10px;
-  margin-bottom: 6px;
-  cursor: pointer;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-
-  &.is-active {
-    border-color: var(--accent);
-  }
-}
-
-.ai-qa__chunk-head {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 4px;
-  font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
-  font-size: 11px;
-}
-
-.ai-qa__chunk-id {
-  color: var(--quarry);
-}
-
-.ai-qa__chunk-score {
-  color: var(--accent);
-}
-
-.ai-qa__chunk-text {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.6;
-  color: var(--quarry);
-
-  /* 检索片段最多三行，保持面板可扫读 */
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-}
-
-.ai-qa__panel-empty {
-  font-size: 12px;
-  line-height: 1.7;
-  color: #9aa5b1;
+  color: var(--muted);
+  text-align: center;
 }
 
 /* 文档弹窗 */
-.ai-qa__doc-toolbar {
+.ai-agent__doc-toolbar {
   display: flex;
   gap: 12px;
   align-items: center;
 }
 
-.ai-qa__doc-hint {
+.ai-agent__doc-hint {
   font-size: 12px;
   color: var(--quarry);
 }
 
-/* ---------- 响应式：窄屏收起右侧面板 ---------- */
-@media (max-width: 1280px) {
-  .ai-qa__retrieval {
-    display: none;
+/* ═════════ 响应式 ═════════ */
+@media (max-width: 960px) {
+  .ai-agent__sidebar {
+    flex-basis: 180px;
   }
-}
 
-@media (max-width: 900px) {
-  .ai-qa__sessions {
-    display: none;
+  .ai-agent__messages,
+  .ai-agent__composer {
+    padding-right: 18px;
+    padding-left: 18px;
+  }
+
+  .ai-agent__welcome-title {
+    font-size: 21px;
   }
 }
 </style>

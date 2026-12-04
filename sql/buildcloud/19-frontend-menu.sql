@@ -87,7 +87,7 @@ INSERT INTO system_menu (id, name, permission, type, sort, parent_id, path, icon
                          component, component_name, status, visible, keep_alive, always_show,
                          creator, create_time, updater, update_time, deleted)
 VALUES
-(9041, '知识库问答', 'ai:qa:query', 2, 1, 9040, 'qa', 'ep:chat-dot-round',
+(9041, '超级智能体', 'ai:qa:query', 2, 1, 9040, 'qa', 'ep:magic-stick',
  'ai/qa/index', 'AiQa', 0, b'1', b'1', b'1', '1', NOW(), '1', NOW(), b'0');
 
 -- ------------------------------------------------------------------ 删除用不到的基座菜单项
