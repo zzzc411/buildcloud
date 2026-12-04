@@ -1,7 +1,4 @@
 <template>
-    title="审批转办、委派、抄送"
-  />
-
   <ContentWrap>
     <el-tabs v-model="activeTab" @tab-change="handleTabChange">
       <el-tab-pane label="待我审批" name="approval" />

@@ -1,7 +1,4 @@
 <template>
-    title="审批转办、委派、抄送"
-  />
-
   <ContentWrap>
     <!-- 搜索工作栏 -->
     <el-form

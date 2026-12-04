@@ -1,8 +1,5 @@
 <!-- 工作流 - 抄送我的流程 -->
 <template>
-    title="审批转办、委派、抄送"
-  />
-
   <ContentWrap>
     <!-- 搜索工作栏 -->
     <el-form ref="queryFormRef" :inline="true" class="-mb-15px" label-width="68px">

@@ -30,6 +30,25 @@ public class StockRespVO {
     @Schema(description = "物料编号", requiredMode = Schema.RequiredMode.REQUIRED, example = "1")
     private Long materialId;
 
+    /**
+     * 项目名称 / 物料名称：仅供列表展示，由 Controller 层批量填充。
+     *
+     * 不加进 DO：这两列在 bc_project / bc_material 表里，库存表只存 id。
+     * 也不做 join：跨模块 join 会绕过租户插件与分片规则，且 material 模块
+     * 与 project 模块本应通过 API 隔离，列表页的展示字段不值得引入这张耦合。
+     */
+    @Schema(description = "项目名称（列表展示用，非库字段）", example = "滨江国际商务中心一期")
+    private String projectName;
+
+    @Schema(description = "物料名称（列表展示用，非库字段）", example = "HRB400 螺纹钢")
+    private String materialName;
+
+    @Schema(description = "物料规格（列表展示用，非库字段）", example = "Φ20mm")
+    private String materialSpec;
+
+    @Schema(description = "计量单位（列表展示用，非库字段）", example = "吨")
+    private String unit;
+
     @Schema(description = "可用库存数量", requiredMode = Schema.RequiredMode.REQUIRED, example = "100.0000")
     private BigDecimal availableQty;
 

@@ -6,6 +6,7 @@ import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import com.buildcloud.material.controller.admin.stock.vo.StockPageReqVO;
 import com.buildcloud.material.dal.dataobject.stock.MaterialStockDO;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.MapKey;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -51,6 +52,26 @@ public interface MaterialStockMapper extends BaseMapperX<MaterialStockDO> {
                 .eqIfPresent(MaterialStockDO::getMaterialId, reqVO.getMaterialId())
                 .orderByDesc(MaterialStockDO::getId));
     }
+
+    /**
+     * 批量查项目名称（列表展示用，一次 IN 查询，避免 N+1）
+     *
+     * 为什么用原生 SQL 而不是走 project 模块的 Feign：
+     * 项目名是纯展示字段，为它新增一个跨模块 RPC 接口不划算——每加一个 Feign 都要
+     * 在两边的 RpcConfiguration 里登记，还会让列表页依赖 project-server 可用性。
+     * 这里只读一行 name 列，且 bc_project 有主键索引，单条 IN 查询开销可忽略。
+     *
+     * 注意：tenant_id 由多租户插件自动追加（bc_project 对应该拦截规则），
+     * 因此这里不显式写 tenant_id，否则会变成两遍等值条件。
+     *
+     * @param ids 项目编号集合（非空）
+     * @return Map&lt;项目编号, 项目名称&gt;
+     */
+    @Select("<script>SELECT id, project_name FROM bc_project WHERE deleted = 0 AND id IN "
+            + "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>"
+            + "</script>")
+    @MapKey("id")
+    java.util.Map<Long, java.util.Map<String, Object>> selectProjectNameMap(@Param("ids") java.util.Collection<Long> ids);
 
     /**
      * 按「项目 + 物料」查询库存行（uk_project_material 的业务侧入口）
