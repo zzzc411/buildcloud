@@ -3,6 +3,7 @@ package com.buildcloud.material.controller.admin.stock;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
+import com.alibaba.csp.sentinel.annotation.SentinelResource;
 import com.buildcloud.material.controller.admin.stock.vo.StockInboundReqVO;
 import com.buildcloud.material.controller.admin.stock.vo.StockLogPageReqVO;
 import com.buildcloud.material.controller.admin.stock.vo.StockLogRespVO;
@@ -13,6 +14,8 @@ import com.buildcloud.material.dal.dataobject.stock.MaterialStockDO;
 import com.buildcloud.material.dal.dataobject.stock.StockLogDO;
 import com.buildcloud.material.dal.mysql.material.MaterialMapper;
 import com.buildcloud.material.dal.mysql.stock.MaterialStockMapper;
+import com.buildcloud.material.framework.sentinel.MaterialBlockHandler;
+import com.buildcloud.material.framework.sentinel.MaterialSentinelConfig;
 import com.buildcloud.material.service.stock.StockService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -81,6 +84,10 @@ public class StockController {
     @Operation(summary = "获得项目库存")
     @Parameter(name = "id", description = "库存编号", required = true, example = "1024")
     @PreAuthorize("@ss.hasPermission('material:stock:query')")
+    @SentinelResource(
+            value = MaterialSentinelConfig.RESOURCE_STOCK_QUERY,
+            blockHandler = "stockQueryBlockHandler",
+            blockHandlerClass = MaterialBlockHandler.class)
     public CommonResult<StockRespVO> getStock(@RequestParam("id") Long id) {
         MaterialStockDO stock = stockService.getStock(id);
         return success(BeanUtils.toBean(stock, StockRespVO.class));

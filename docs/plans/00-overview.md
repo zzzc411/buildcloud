@@ -82,6 +82,7 @@ spec v1.2（范围与排期唯一依据）
 | [plan-sp-demo-seeding.md](plan-sp-demo-seeding.md) | W3 后启动 | W3/W4/W5 | 未开始 | **W6-P5 压测前必须完成**（硬时间点） |
 | [plan-sp-interview-qa.md](plan-sp-interview-qa.md) | W5 起长线积累 | 各专项产出 | 进行中（P1 ✅ v0.1 框架） | W8 定稿；
 | [plan-sp-rag-optimization.md](plan-sp-rag-optimization.md) | W8 期起（碎片时间） | plan-w7（✅） | 未开始 | **7 组分层实验**（索引/查询/召回/重排/组合）；Phase 1 零成本可先做；结论全部量化 |数字只引自压测报告 |
+| [plan-sp-resilience.md](plan-sp-resilience.md) | W8 期起（补齐 spec 的 Sentinel 缺口） | plan-w5（限流基线） | 进行中（P0 进行中） | **引入 Sentinel 须 ADR-008**；压测必须分离压测机；控制台不上云 |
 
 ## 6. 使用方式（主控视角）
 

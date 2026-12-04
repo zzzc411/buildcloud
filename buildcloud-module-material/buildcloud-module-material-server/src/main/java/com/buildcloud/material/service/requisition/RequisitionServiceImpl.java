@@ -12,6 +12,9 @@ import com.buildcloud.material.dal.mysql.requisition.RequisitionMapper;
 import com.buildcloud.material.enums.requisition.RequisitionApprovalStatusEnum;
 import com.buildcloud.material.enums.requisition.RequisitionModeEnum;
 import com.buildcloud.material.enums.requisition.RequisitionStatusEnum;
+import com.buildcloud.material.framework.sentinel.MaterialBlockHandler;
+import com.buildcloud.material.framework.sentinel.MaterialSentinelConfig;
+import com.alibaba.csp.sentinel.annotation.SentinelResource;
 import com.buildcloud.material.service.requisition.strategy.RequisitionSubmitHandler;
 import com.buildcloud.material.service.requisition.strategy.RequisitionSubmitHandlerFactory;
 import jakarta.annotation.Resource;
@@ -158,6 +161,10 @@ public class RequisitionServiceImpl implements RequisitionService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @SentinelResource(
+            value = MaterialSentinelConfig.RESOURCE_STOCK_PREDEDUCT,
+            blockHandler = "submitRequisitionBlockHandler",
+            blockHandlerClass = MaterialBlockHandler.class)
     public RequisitionDO submitRequisition(Long id) {
         // 1. 校验单据存在 + 状态必须是草稿
         RequisitionDO requisition = validateRequisitionExists(id);

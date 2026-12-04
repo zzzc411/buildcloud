@@ -165,7 +165,7 @@ ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/diag-server.sh"
 ssh <user>@<cloud-host> "bash ~/buildcloud/scripts/start-services.sh material"
 ```
 
-**重启窗口的预期行为**：`dev-deploy.sh` 停旧进程到新端口就绪之间有 5-15 秒，这期间前端报 `503 Unable to find instance` 是正常的，等 `check-health.sh` 通过即可，不要当成 bug 去改代码。
+**重启窗口的预期行为**：`dev-deploy.sh` 停旧进程到新端口就绪之间有一段空白（JVM 冷启动约 20-40 秒），这期间前端报 `503 Unable to find instance` 是正常的，等脚本自行探活通过即可，不要当成 bug 去改代码。
 
 > ⚠️ **同名模块冲突**：基座 java 模块叫 `yudao-module-material`（是 `buildcloud-module-material` 的依赖库，**不是服务**）。
 > 看到 `yudao-module-material-*` 出现在编译日志里很正常，但**任何时候都不要 `pkill -f yudao-module-material`**，

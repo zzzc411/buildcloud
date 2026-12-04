@@ -368,6 +368,36 @@ public interface ErrorCodeConstants {
     ErrorCode SEATA_DEMO_DISABLED = new ErrorCode(1_102_110_003,
             "Seata 演示接口未启用（需显式设置 buildcloud.material.seata-demo.enabled=true，仅限本地）");
 
+    // ========== 服务熔断降级 1-102-130-000（plan-sp-resilience Phase 2，spec §6.1 / ADR-008） ==========
+    /**
+     * 预扣入口触发 Sentinel 熔断降级，走 fallback 快速失败
+     *
+     * 触发点：{@code @SentinelResource(value="stock-prededuct")}（RequisitionServiceImpl#submitRequisition
+     * 的对外入口，V1/V2 共同路径）。当 Redis 慢调用比例 / 异常比例超过熔断阈值时，
+     * 后续请求**不再进业务方法**（不打 Redis、不打 DB），直接由 fallback 返回本错误码。
+     *
+     * 语义是「**保护层生效**」而不是「业务失败」：提示语引导用户稍后重试，与
+     * {@link #MATERIAL_RATE_LIMITED}（限流：单物料热点，前端提示排队）分开成码——
+     * 熔断是全链路保护，限流是单资源热点，两者的告警口径与运维处置完全不同。
+     * fallback 里**禁止** DB/Redis 操作（plan-sp-resilience Phase 2 验收标准④）。
+     */
+    ErrorCode STOCK_PREDEDUCT_DEGRADE = new ErrorCode(1_102_130_000,
+            "库存服务繁忙，请稍后重试（熔断保护中）");
+
+    /**
+     * 库存查询触发 Sentinel 熔断降级，走 fallback 快速失败
+     *
+     * 触发点：{@code @SentinelResource(value="stock-query")}（StockServiceImpl#getStock，
+     * 管理端库存详情入口）。下游（Redis/DB）异常比例超阈值时熔断，
+     * 后续查询直接由 fallback 返回本错误码，不再把请求堆积到下游。
+     *
+     * 与 {@link #STOCK_PREDEDUCT_DEGRADE} 分开成两个码：写路径（预扣）与读路径（查询）
+     * 的熔断是两条独立资源，分开后能从错误码分布直接判断是「提交链路被打挂」还是
+     * 「查询链路被打挂」，压测报告（plan-sp-resilience Phase 4）按码统计。
+     */
+    ErrorCode STOCK_QUERY_DEGRADE = new ErrorCode(1_102_130_001,
+            "库存查询服务繁忙，请稍后重试（熔断保护中）");
+
     // ========== 分库分表：bc_stock_log 32 片 1-102-120-000（W6-P2，spec §6.3） ==========
     /**
      * 库存流水查询缺少分片键 project_id

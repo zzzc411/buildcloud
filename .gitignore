@@ -83,3 +83,7 @@ nbproject/
 
 # 部署配置（含真实公网地址，不入库，R-1）
 deploy.conf
+
+# 临时诊断脚本（用完即删，禁止入库）
+_tmp_*
+scripts/_tmp_*

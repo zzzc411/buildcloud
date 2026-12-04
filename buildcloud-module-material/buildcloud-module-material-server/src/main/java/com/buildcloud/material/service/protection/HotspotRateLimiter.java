@@ -41,6 +41,19 @@ import static com.buildcloud.material.enums.ErrorCodeConstants.MATERIAL_RATE_LIM
  * （`sentinel-spring-webmvc-v6x-adapter` + Nacos datasource），当前方案是
  * 「在基座能力范围内的等价实现」。
  *
+ * ========== 与 Sentinel 熔断的顺序关系（plan-sp-resilience Phase 2 补记，ADR-008 §决策 7） ==========
+ *
+ * 请求判定顺序固定为：**网关限流（Phase 1 Sentinel GatewayFlowRule）→ 基座 @RateLimiter
+ * （按调用方）→ 本类热点限流（按 materialId）→ Sentinel 熔断（DegradeRule）→ 业务**。
+ * 即「**限流在前、熔断在后**」：限流是主动拒绝超量流量（成本最低，且拒绝的是"本来也会
+ * 被打挂的请求"），熔断是下游已劣化后的止损（代价是丢弃**能正常服务**的请求，所以必须
+ * 最后触发）。落到代码位置：熔断的 {@code @SentinelResource} 加在
+ * {@code RequisitionServiceImpl#submitRequisition} 方法上（AOP 最外层），本类的
+ * {@code acquireOrThrow} 在方法体**内部**执行——因此熔断打开时请求在进入方法体之前
+ * 就被 fallback 短路，根本到不了本类；熔断关闭时两层各自独立生效，互不替代：
+ * 本类管「正常系统下单一物料被集中打」，熔断管「Redis/DB 系统性劣化后的整体止损」。
+ * 本类的行为与逻辑**不变**（只补本段注释，plan-sp-resilience Phase 2 约束）。
+ *
  * ========== 为什么热点限流不能只靠基座 @RateLimiter ==========
  *
  * 基座 `@RateLimiter` 的 5 个 Key 解析器（默认/用户/IP/节点/SpEL）都是**按调用方**维度计数。

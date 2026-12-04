@@ -141,6 +141,23 @@ knife4j:
         service-name: buildcloud-ai-server
         url: /admin-api/buildcloud-ai/v3/api-docs
 
+--- #################### Sentinel 网关限流相关配置（ADR-008 / Phase 1） ####################
+
+spring:
+  cloud:
+    sentinel:
+      transport:
+        dashboard: ${SENTINEL_DASHBOARD:} # 控制台地址，默认不启用（ADR-008 决策 3：不上云，规则权威源 = Nacos）
+      eager: false # 关闭提前初始化，避免无 Nacos 时启动报错
+      enabled: true # Sentinel 自动配置总开关
+
+buildcloud:
+  sentinel:
+    enabled: true # 网关限流总开关（SentinelGatewayConfig @ConditionalOnProperty，默认 true）
+    nacos:
+      data-id: buildcloud-sentinel-gateway-rules # 限流规则 dataId
+      # group 沿用 spring.cloud.nacos.config.group（DEFAULT_GROUP），见 SentinelGatewayConfig
+
 --- #################### 芋道相关配置 ####################
 
 yudao:

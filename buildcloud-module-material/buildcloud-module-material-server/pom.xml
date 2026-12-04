@@ -191,6 +191,48 @@
         </dependency>
 
         <!--
+          服务熔断降级（plan-sp-resilience Phase 2，spec §6.1 / ADR-008）
+
+          ========== 为什么这是三个坐标而不是一个 starter ==========
+          基座没有 spring-cloud-starter-alibaba-sentinel 的 starter 化封装可用（ADR-008：
+          基座无任何 sentinel 坐标，W1/W5 两次确认），网关侧（Phase 1）已经直接引了三个坐标，
+          服务侧按同一口径引齐。三个坐标全部由 yudao-dependencies import 的
+          spring-cloud-alibaba-dependencies:2025.0.0.0 托管（sentinel.version=1.8.9），
+          **不写版本号**（Phase 0 已核对 BOM，见 ADR-008 §验证）。
+
+          1. sentinel-spring-webmvc-v6x-adapter —— Spring MVC Web 拦截器（入口资源埋点）。
+             **必须用 _v6x 后缀的坐标**：只有它用 jakarta.servlet 命名空间（Spring 6 / Boot 3.5）；
+             普通 sentinel-spring-webmvc-adapter 是 javax 命名空间，运行期 ClassNotFound。
+             坐标名带 `-v6x` 但版本仍是 1.8.9（BOM 托管），这是 Sentinel 官方的兼容坐标系。
+          2. sentinel-annotation-aspectj —— @SentinelResource 注解的 AOP 切面
+             （SentinelResourceAspect）。**不引它注解静默不生效**（无切面 → 无资源 → 无熔断），
+             这是 Sentinel 接入最常见的"看起来配了其实没生效"。
+          3. sentinel-datasource-nacos —— 熔断规则的 Nacos 动态数据源
+             （dataId: buildcloud-sentinel-material-rules，Phase 3 收敛阈值用同一 dataId）。
+
+          ========== 与 HotspotRateLimiter 的关系 ==========
+          限流在前（网关 Sentinel → 基座 @RateLimiter → 自研 HotspotRateLimiter），
+          熔断在后（本组依赖支撑的 DegradeRule），见 ADR-008 §决策 7。
+          本组**不替换** HotspotRateLimiter（ADR-008 §决策 6：只补位）。
+
+          ========== 镜像坑（Phase 0 实测） ==========
+          阿里云镜像下这批坐标 404，必须走 Maven Central（aliyun public 镜像收录不全）。
+          构建失败先确认走了 Central。
+        -->
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-spring-webmvc-v6x-adapter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-annotation-aspectj</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-datasource-nacos</artifactId>
+        </dependency>
+
+        <!--
           一级缓存（W5-P5 两级缓存）：Caffeine。
 
           **不是新增依赖**：坐标已由 spring-boot-dependencies 托管（本机 ali_repo 为 3.2.4），

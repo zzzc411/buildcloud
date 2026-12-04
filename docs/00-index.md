@@ -86,6 +86,8 @@ docs/
 | `architecture/design-ai.md` | 2026-12-01 | 待补 | AI/RAG 设计（向量库选型 / 混合检索 / 拒答阈值 / 成本治理）—— **W7 遗留，W8 补** |
 | `plans/plan-w6-consistency-report.md` | 2026-11-24 | 未开始 | W6：Seata + 分库分表 + 异步报表 + 首轮压测 |
 | `plans/plan-w7-ai-rag.md` | 2026-11-24 | 已完成 | W7：AI 模块（RAG/混合检索/引用溯源/拒答/Token 治理） |
+| `plans/plan-sp-resilience.md` | 2026-12-04 | 进行中 | 专项：高并发韧性体系（Sentinel 网关限流 + 服务熔断降级 + Nacos 动态配置 + 压测取证） |
+| `decisions/008-sentinel-gateway-flow-degrade.md` | 2026-12-04 | 生效 | ADR-008：引入 Sentinel（网关限流 + 服务熔断，规则存 Nacos，控制台不上云） |
 | `plans/plan-sp-rag-optimization.md` | 2026-12-01 | 未开始 | 专题：RAG 分层优化（索引/查询/召回/重排，7 组量化实验 + RRF vs 加权 + rerank） |
 | `plans/plan-w8-final-deploy.md` | 2026-11-24 | 未开始 | W8：终版压测 + 云服务器部署上线 + 收官 |
 | `plans/plan-sp-key-management.md` | 2026-11-24 | 进行中 | 专项：密钥与敏感信息治理（P1 模板化/P2 扫描 ✅，随 W2-P2） |

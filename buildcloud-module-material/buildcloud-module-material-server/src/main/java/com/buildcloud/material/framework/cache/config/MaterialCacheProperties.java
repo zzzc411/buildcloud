@@ -2,6 +2,7 @@ package com.buildcloud.material.framework.cache.config;
 
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.cloud.context.config.annotation.RefreshScope;
 import org.springframework.stereotype.Component;
 
 /**
@@ -23,9 +24,28 @@ import org.springframework.stereotype.Component;
  * | 穿透（查不存在的 id 反复打 DB） | 空值缓存 + 布隆过滤器 | {@link #nullValueTtlSeconds} / {@link #bloom.*} |
  *
  * @author buildcloud
+ *
+ * ========== Phase 3 动态刷新说明（plan-sp-resilience） ==========
+ *
+ * 本类已加 {@code @RefreshScope}：material-server 引入了
+ * {@code spring-cloud-starter-alibaba-nacos-config} 且 application.yaml 已
+ * {@code spring.config.import: optional:nacos:${spring.application.name}-...yaml}，
+ * Nacos 上该 dataId 里的 {@code buildcloud.material.cache.*} 变更 →
+ * RefreshEvent → 本 bean 销毁重建 → 下一次读取即拿新值（改配置不重启）。
+ *
+ * **已知边界（不隐藏）**：{@code @RefreshScope} 是「bean 重建」而非「字段原地改」：
+ * 1. **持有本 bean 引用的单例**（如 {@code TwoLevelCache} 构造器里已把
+ *    {@code localMaxSize} 读进 Caffeine {@code maximumSize}、重建线程池固定 4 线程、
+ *    Lua 脚本缓存的 count/window）拿到的是**旧实例**——这些在构造期固化的值
+ *    （见 {@code TwoLevelCache#TwoLevelCache}）刷新后不生效，需重启；
+ * 2. **每次调用时才读字段**的路径（{@code HotspotRateLimiter#acquireOrThrow} 的
+ *    enabled/count/windowSeconds、{@code TwoLevelCache} 运行期的 TTL/空值 TTL），
+ *    因为 Spring 注入的是 RefreshScope 代理，调用时穿透代理取新实例 → **即时生效**。
+ * 逐项「能否热更新」见 {@code docs/ops/thresholds.md}。
  */
 @Component
 @ConfigurationProperties(prefix = "buildcloud.material.cache")
+@RefreshScope
 @Data
 public class MaterialCacheProperties {
 
