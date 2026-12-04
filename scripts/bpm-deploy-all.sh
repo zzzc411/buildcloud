@@ -7,7 +7,7 @@
 #       这里提供 bash 版，便于在 Linux / 云端直接执行。
 #
 # 用法：
-#   GATEWAY=http://127.0.0.1:48080 ADMIN_PASSWORD=admin123 bash scripts/bpm-deploy-all.sh
+#   GATEWAY=http://127.0.0.1:48080 ADMIN_PASSWORD='<admin口令>' bash scripts/bpm-deploy-all.sh
 #
 # 前置：
 #   - bpm-server 与 system-server 已启动
