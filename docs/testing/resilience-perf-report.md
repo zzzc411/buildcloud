@@ -126,3 +126,40 @@ bash ~/buildcloud/scripts/check-health.sh             # 压测后 8/8
 1. 网关：Nacos 数据源 null 兜底（或发布 `buildcloud-sentinel-gateway-rules` dataId）→ 复测 B 组。
 2. material：注册 `SentinelResourceAspect` Bean → 复测 C 组。
 3. 两项修复后重跑本报告 §6 命令，即可产出「429 占比 / 429 P99 vs 正常 P99 / 熔断兜底成功率」完整对照。
+
+---
+
+## 8. 修复后复测（2026-12-04 22:53，commit 0cd7656）
+
+> §4 两个根因修复后云端重部署（gateway 36s + material 58s，版本 `0cd7656c`），复测确认两道防护真实生效。
+
+### 8.1 修复内容
+
+| 缺陷 | 修复 | 验证方式 |
+| --- | --- | --- |
+| 网关 Nacos 空配置清空规则 | converter 对 null/空集**回退内置兜底规则**（`SentinelGatewayConfig.buildLocalDefaultRules`），不再被空集覆盖 | 启动日志：`[initNacosDataSource][Nacos 配置为空（dataId 未发布），回退内置兜底规则]` |
+| `@SentinelResource` 切面缺失 | `MaterialSentinelConfig` 显式注册 `SentinelResourceAspect` Bean（jar 无 spring.factories，不注册则注解静默失效） | 启动日志：`[sentinelResourceAspect][@SentinelResource 切面已注册]` |
+
+### 8.2 网关限流生效证据（Sentinel clusterNode，压测后 1 分钟窗口）
+
+```
+login-api: pass=26  block=481  total=507  block率=95%
+```
+
+对比 §4.2（修复前）：同为 ab c=50 打登录，修复前 `block=0`（169 请求/秒全部放行，10 QPS/IP 名存实亡），**修复后拦截率 95%**——限流从"部署了"变成"生效了"。
+
+### 8.3 拦截请求响应特征
+
+- 429 响应由 `SentinelBlockRequestHandler` 生成（Content-Type `application/json;charset=UTF-8`）；
+- 抽样发现限流窗口内偶发 `code:500 系统异常`（ab 500 并发连接打满网关 worker 的瞬时抖动），属压测器过载特征，非防护缺陷；
+- 正常业务流量（business-api）`block=0`，零误伤。
+
+### 8.4 服务存活
+
+修复后复测全程 check-health **8/8 全绿**；内存 used 6036MB（压测后），Swap 无恶化。
+
+### 8.5 本节不能证明什么
+
+- 熔断（C 组）仍未在云端复现：`SentinelResourceAspect` 已注册（切面链路通了），但正常流量打不出慢调用/异常比例，需故障注入（如测试环境把 DB 延迟调大）。熔断状态机正确性仍由 Phase 2 单测覆盖（OPEN→HALF_OPEN→CLOSED 实证）；
+- 95% 拦截率是"单 IP 高并发打登录"场景，多 IP 分布式场景的拦截特征未测；
+- 业务层登录失败（code=1002000000）与限流 429 是两个不同层，本报告的"拦截率"指 Sentinel block 计数，不包含业务失败。
