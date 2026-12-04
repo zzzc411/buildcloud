@@ -186,3 +186,32 @@ export const askAgent = async (data: {
     timeout: 120000
   })
 }
+
+/** 附件解析结果 */
+export interface AttachmentRespVO {
+  fileName: string
+  charCount: number
+  text: string
+  truncated: boolean
+  originalCharCount: number
+  failReason: string
+}
+
+/**
+ * 解析临时附件（W8-P15）
+ *
+ * 注意：这是**解析**不是**入库**——文件不会进知识库，只把文本返回给前端，
+ * 由前端拼进当次提问的上下文（一次性使用）。
+ *
+ * 为什么要区分：用户传一份合同问「里面写了什么」是一次性需求，
+ * 入知识库会污染正式规范、还要花向量化成本、且用户删不掉。
+ */
+export const parseAttachment = async (file: File) => {
+  const formData = new FormData()
+  formData.append('file', file)
+  return await request.upload({
+    url: '/buildcloud-ai/qa/attachment/parse',
+    data: formData,
+    timeout: 120000
+  })
+}

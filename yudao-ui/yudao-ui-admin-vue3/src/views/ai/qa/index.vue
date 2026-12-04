@@ -153,7 +153,36 @@
 
       <!-- 输入区（学豆包的宽大输入框） -->
       <footer class="ai-agent__composer">
+        <!-- 附件预览（已选但未发送） -->
+        <div v-if="attachment" class="ai-agent__attach-preview">
+          <Icon icon="ep:document" :size="14" />
+          <span class="ai-agent__attach-name">{{ attachment.fileName }}</span>
+          <span class="ai-agent__attach-size">
+            {{ attachment.charCount }} 字{{ attachment.truncated ? '（已截断）' : '' }}
+          </span>
+          <button class="ai-agent__attach-remove" title="移除附件" @click="attachment = null">
+            <Icon icon="ep:close" :size="12" />
+          </button>
+        </div>
+
         <div class="ai-agent__input-wrap">
+          <!-- 左下角：上传文件入口 -->
+          <button
+            class="ai-agent__attach-btn"
+            :disabled="asking || attachmentLoading"
+            title="上传文件（PDF / Word / TXT / MD），解析后随本次提问一起分析"
+            @click="triggerFilePick"
+          >
+            <Icon :icon="attachmentLoading ? 'ep:loading' : 'ep:paperclip'" :size="17" />
+          </button>
+          <input
+            ref="fileInputRef"
+            type="file"
+            accept=".pdf,.docx,.doc,.txt,.md,.xlsx,.pptx"
+            style="display: none"
+            @change="handleFileChange"
+          />
+
           <textarea
             v-model="question"
             class="ai-agent__input"
@@ -172,7 +201,7 @@
           </button>
         </div>
         <p class="ai-agent__composer-hint">
-          {{ mode === 'rag' ? '纯知识库检索，响应快' : '可查项目/库存/申领单，支持多轮工具调用' }}
+          {{ attachment ? '已附加文件，提问时会一起分析' : composerHint }}
         </p>
       </footer>
     </main>
@@ -245,6 +274,14 @@ const inputPlaceholder = computed(() =>
     : '试试问：项目 8001 的库存还有多少？'
 )
 
+const composerHint = computed(() =>
+  attachment.value
+    ? '已附加文件，提问时会一起分析'
+    : mode.value === 'rag'
+      ? '纯知识库检索，响应快 · 可上传文件一起分析'
+      : '可查项目/库存/申领单 · 可上传文件一起分析'
+)
+
 const currentSamples = computed(() =>
   mode.value === 'rag' ? RAG_SAMPLES : AGENT_SAMPLES
 )
@@ -281,6 +318,73 @@ const messages = ref<Msg[]>([])
 const question = ref('')
 const asking = ref(false)
 const scrollRef = ref<HTMLElement>()
+
+// ────────────────────── 附件（W8-P15）──────────────────────
+const attachment = ref<AiApi.AttachmentRespVO | null>(null)
+const attachmentLoading = ref(false)
+const fileInputRef = ref<HTMLInputElement>()
+
+/** 触发系统文件选择器 */
+const triggerFilePick = () => {
+  fileInputRef.value?.click()
+}
+
+/** 文件选中后：上传解析（不入知识库，只拿文本） */
+const handleFileChange = async (e: Event) => {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  // 立即清空 input.value，否则选同一个文件第二次不触发 change
+  input.value = ''
+  if (!file) {
+    return
+  }
+
+  // 前端先做体积校验：50MB 以上的文件解析会把服务端内存打满
+  if (file.size > 50 * 1024 * 1024) {
+    message.error('文件超过 50MB，请拆分后再传')
+    return
+  }
+
+  attachmentLoading.value = true
+  try {
+    const res = (await AiApi.parseAttachment(file)) as unknown as AiApi.AttachmentRespVO
+    if (res?.failReason) {
+      message.error(`解析失败：${res.failReason}`)
+      attachment.value = null
+    } else if (res?.text) {
+      attachment.value = res
+      message.success(`「${res.fileName}」解析完成，${res.charCount} 字`)
+      if (res.truncated) {
+        message.warning(`文件较长，已截断到 ${res.charCount} 字（原文 ${res.originalCharCount} 字）`)
+      }
+    } else {
+      message.error('解析结果为空')
+    }
+  } catch (err: any) {
+    message.error(`上传失败：${err?.message || '请重试'}`)
+  } finally {
+    attachmentLoading.value = false
+  }
+}
+
+/**
+ * 把附件文本拼进问题
+ *
+ * 为什么不单独传给后端：附件是「一次性的提问上下文」，
+ * 拼进 question 最简单——后端不需要新增字段，且天然随会话历史一起保存。
+ */
+const buildQuestionWithAttachment = (q: string) => {
+  if (!attachment.value?.text) {
+    return q
+  }
+  return (
+    `【用户上传的文件：${attachment.value.fileName}】\n` +
+    `----- 文件内容开始 -----\n` +
+    `${attachment.value.text}\n` +
+    `----- 文件内容结束 -----\n\n` +
+    `基于以上文件内容回答：${q}`
+  )
+}
 
 // ────────────────────── 会话 ──────────────────────
 const sessions = ref<AiApi.ChatSessionVO[]>([])
@@ -353,6 +457,9 @@ const askDirectly = async (q: string) => {
 }
 
 const doAsk = async (q: string) => {
+  // 有附件时把文件内容拼进问题（用户看到的是自己的原问题，发出去的是带文件的）
+  const effectiveQuestion = buildQuestionWithAttachment(q)
+
   messages.value.push({ role: 'user', content: q })
   question.value = ''
   asking.value = true
@@ -362,7 +469,7 @@ const doAsk = async (q: string) => {
     if (mode.value === 'agent') {
       // Agent 模式：模型自主选工具
       const res = (await AiApi.askAgent({
-        question: q,
+        question: effectiveQuestion,
         sessionId: activeSessionId.value
       })) as unknown as AiApi.AgentAnswerResp
 
@@ -381,7 +488,7 @@ const doAsk = async (q: string) => {
     } else {
       // RAG 模式：纯知识库检索
       const res = (await AiApi.askQuestion({
-        question: q,
+        question: effectiveQuestion,
         sessionId: activeSessionId.value
       })) as unknown as AiApi.QaAnswerResp
 
@@ -398,6 +505,9 @@ const doAsk = async (q: string) => {
         totalTokens: res.totalTokens
       })
     }
+
+    // 附件是一次性的：发完就清空，避免下一轮又带上一份旧文件
+    attachment.value = null
 
     // 每次提问后刷新会话列表（新会话会出现，旧会话的计数会更新）
     await loadSessions()
@@ -980,6 +1090,76 @@ onMounted(async () => {
 @media (prefers-reduced-motion: reduce) {
   .ai-agent__dot {
     animation: none;
+  }
+}
+
+/* ═════════ 附件预览（已选未发）═════════ */
+.ai-agent__attach-preview {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  padding: 7px 11px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--quarry);
+  background: #f2f6fa;
+  border: 1px solid #dbe6f0;
+  border-radius: 9px;
+}
+
+.ai-agent__attach-name {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.ai-agent__attach-size {
+  font-family: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.ai-agent__attach-remove {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: auto;
+  color: var(--muted);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+
+  &:hover {
+    color: var(--ink);
+    background: #e2eaf2;
+  }
+}
+
+/* 左下角上传按钮 */
+.ai-agent__attach-btn {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  color: var(--quarry);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  transition: all 0.15s;
+
+  &:hover:not(:disabled) {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.4;
   }
 }
 

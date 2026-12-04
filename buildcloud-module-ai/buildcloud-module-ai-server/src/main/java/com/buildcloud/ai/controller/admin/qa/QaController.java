@@ -4,7 +4,9 @@ import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.aop.TenantIgnore;
 import com.buildcloud.ai.dal.dataobject.session.ChatSessionDO;
+import com.buildcloud.ai.service.doc.parse.DocumentTextParser;
 import com.buildcloud.ai.controller.admin.qa.vo.AgentAskRespVO;
+import com.buildcloud.ai.controller.admin.qa.vo.AttachmentRespVO;
 import com.buildcloud.ai.controller.admin.qa.vo.ChatMessageRespVO;
 import com.buildcloud.ai.controller.admin.qa.vo.ChatSessionRespVO;
 import com.buildcloud.ai.controller.admin.qa.vo.QaAskReqVO;
@@ -15,11 +17,13 @@ import com.buildcloud.ai.service.session.ChatSessionService;
 import com.buildcloud.ai.service.retrieval.HybridRetriever;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import io.swagger.v3.oas.annotations.Parameter;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
 import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -63,6 +67,14 @@ public class QaController {
      */
     private static final Long TENANT_ID = 1L;
 
+    /**
+     * 附件文本最大字符数
+     *
+     * <p>附件会拼进当次提问的上下文，太长会挤爆 token 预算。
+     * 8000 字约 9600 token，加上系统提示词与工具定义仍在安全区。</p>
+     */
+    private static final int MAX_ATTACHMENT_CHARS = 8000;
+
     @Resource
     private QaService qaService;
 
@@ -77,6 +89,9 @@ public class QaController {
 
     @Resource
     private com.buildcloud.ai.service.agent.AgentLoopService agentLoopService;
+
+    @Resource
+    private com.buildcloud.ai.service.doc.parse.DocumentTextParser documentTextParser;
 
     @PostMapping("/ask")
     @Operation(summary = "知识库问答", description = "检索知识库并生成带引用的回答（支持多轮会话）")
@@ -238,6 +253,67 @@ public class QaController {
             log.error("[agentAsk][落库失败 sessionId={}]", session.getId(), e);
         }
 
+        return success(resp);
+    }
+
+    /**
+     * 解析临时附件（W8-P15）
+     *
+     * <h3>为什么不直接把文件入知识库</h3>
+     * <p>用户上传文件提问，通常是「这份合同里写了什么」「这个方案有什么问题」——
+     * 是一次性的、针对当前对话的。如果每次都入知识库：</p>
+     * <ul>
+     *   <li>知识库会被临时文件污染，正式规范被挤到后面；</li>
+     *   <li>每份文件都要向量化（几十秒 + embedding 费用），但可能只问一次；</li>
+     *   <li>用户没法删除，越积越多。</li>
+     * </ul>
+     * <p>所以这里只做**解析**，把文本返回给前端，由前端拼进当次提问的上下文。</p>
+     *
+     * @param file 上传的文件
+     * @return 解析后的文本（截断到 TOKEN 预算内）
+     */
+    @PostMapping("/attachment/parse")
+    @Operation(summary = "解析临时附件", description = "上传文件解析成文本，用于本次对话提问（不入知识库）")
+    public CommonResult<AttachmentRespVO> parseAttachment(
+            @Parameter(description = "文件") @RequestParam("file") MultipartFile file) {
+
+        AttachmentRespVO resp = new AttachmentRespVO();
+        String name = file.getOriginalFilename() == null ? "未命名文件" : file.getOriginalFilename();
+        resp.setFileName(name);
+
+        if (file.isEmpty()) {
+            resp.setFailReason("文件为空");
+            return success(resp);
+        }
+
+        try {
+            DocumentTextParser.ParseResult parsed =
+                    documentTextParser.parse(file.getBytes(), name);
+
+            String text = parsed.getText();
+            resp.setOriginalCharCount(text.length());
+            resp.setCharCount(text.length());
+
+            // 截断：附件文本最终会拼进提示词，太长会挤爆上下文
+            // 8000 字 ≈ 9600 token，配合系统提示词与工具定义仍在安全区
+            if (text.length() > MAX_ATTACHMENT_CHARS) {
+                text = text.substring(0, MAX_ATTACHMENT_CHARS)
+                        + "\n\n…（附件内容过长，已截断，原文共 " + parsed.getCharCount() + " 字）";
+                resp.setTruncated(true);
+                resp.setCharCount(MAX_ATTACHMENT_CHARS);
+            }
+            resp.setText(text);
+
+            log.info("[parseAttachment][完成 fileName={} type={} chars={} truncated={}]",
+                    name, parsed.getDetectedType(), parsed.getCharCount(), resp.getTruncated());
+        } catch (DocumentTextParser.DocumentParseException e) {
+            // 解析失败：返回可读原因（如「扫描件需要 OCR」），不抛 500
+            log.warn("[parseAttachment][解析失败 fileName={} reason={}]", name, e.getMessage());
+            resp.setFailReason(e.getMessage());
+        } catch (Exception e) {
+            log.error("[parseAttachment][异常 fileName={}]", name, e);
+            resp.setFailReason("解析失败：" + e.getMessage());
+        }
         return success(resp);
     }
 
