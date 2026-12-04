@@ -455,9 +455,59 @@ BPM 模块（预热后）：
 
 **全部工作流菜单接口调用 `code=0`，页面无「系统异常」「请求地址不存在」「表结构未导入」提示。**
 
-### 9.6 仍未完成
+### 9.6 自研 BPMN 部署与全链路打通（10:05 ~ 10:12）
 
-| 项 | 说明 |
+**前置条件核对**（都已存在）：
+
+| 依赖 | 数据 |
 | --- | --- |
-| 三条自研 BPMN 未部署 | `project-approve` / `payment-approve` / `requisition-approve` 三个流程定义尚未导入 Flowable，审批仍无法真正发起 |
-| 业务单据为空 | `bc_project` / `bc_contract` 均为 0 行，无可审批的单据 |
+| 流程分类 | 9101 工程项目类 PROJECT / 9102 财务资金类 FINANCE / 9103 物资采购类 MATERIAL / 9104 综合行政类 ADMIN |
+| 用户组 | 9201 项目经理组 / 9202 财务审批组 / 9203 材料管理组 |
+
+**部署结果**：三条流程定义全部 **version=1、ACTIVE**：
+
+| key | 名称 | 状态 |
+| --- | --- | --- |
+| project-approve | 立项审批 | ACTIVE |
+| payment-approve | 进度款审批 | ACTIVE |
+| requisition-approve | 材料申领审批 | ACTIVE |
+
+**发起实例并验证待办生成**：
+
+| 流程 | 实例 ID | 待办任务节点 |
+| --- | --- | --- |
+| 立项审批 | 852035a2… | 部门经理审批（managerApprove） |
+| 进度款审批 | b0d6da6d… | 财务审批（financeApprove） |
+| 材料申领审批 | bacf7f0d… | 材料会签审批（materialCoSign） |
+
+前端验证（浏览器逐页）：
+
+| 页面 | 显示 |
+| --- | --- |
+| 发起流程 | 3 个流程卡片（按分类分组，卡片布局非表格） |
+| 我的流程 | 3 条，均「审批中」，含审批节点名 |
+| 待办任务 | 3 条，对应三个审批节点 |
+
+**踩坑记录：**
+
+1. **`-Gateway` 参数不要再带 `/admin-api`**：脚本内部已拼前缀，传完整路径会变成 `admin-api/admin-api/...` 报 404；
+2. **发起流程用 `processDefinitionId` 不是 `processDefinitionKey`**：传 key 会报「流程定义编号不能为空」；
+3. **材料申领审批必须传 `approvers` 变量**：该流程是多人会签（`materialCoSign` 节点用 `${approvers}` 表达式），
+   不传会报 `Unknown property used in expression: ${approvers}`。示例：
+   `{"processDefinitionId":"...","variables":{"requisitionId":11492,"approvers":[1,100]}}`
+
+**新增脚本**：[scripts/bpm-deploy-all.sh](../scripts/bpm-deploy-all.sh)
+—— 上述三个 PowerShell 脚本的 bash 版，一条命令部署全部三条流程并复核，
+口令走 `ADMIN_PASSWORD` 环境变量（R-1）。
+
+### 9.7 演示数据现状
+
+| 表 | 行数 | 说明 |
+| --- | --- | --- |
+| bc_project | 6 | 覆盖 4 种类型、4 种状态，id=8001 关联 2996 条申领 |
+| bc_contract | 6 | 含收入/支出两方向 |
+| bc_requisition | 2996 | 原有压测数据 |
+| bc_material | 10 | 真实规格型号 |
+| bc_supplier | 6 | 含停用状态 |
+| 流程实例 | 3 | 三条链路各 1 个，均审批中 |
+| 待办任务 | 3 | 对应三个审批节点 |
