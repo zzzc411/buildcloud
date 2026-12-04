@@ -111,14 +111,19 @@ public class SentinelGatewayConfig {
     }
 
     /**
-     * BlockException 处理器：把限流响应统一为 CommonResult（Spring 6 下需显式注册为 WebExceptionHandler）
+     * BlockException 处理器：把限流响应统一为 CommonResult。
+     *
+     * ViewResolver 必须用 ObjectProvider 宽松注入：本项目网关（纯 API 网关，无视图渲染）
+     * 没有任何 ViewResolver bean，强注入会在启动期抛
+     * {@code No qualifying bean of type 'ViewResolver'}（2026-12-04 云端部署实测踩坑，
+     * 已回滚后修复）。Sentinel 官方自动配置同样用 ObjectProvider 处理此依赖。
      */
     @Bean
     public SentinelGatewayBlockExceptionHandler sentinelGatewayBlockExceptionHandler(
-            org.springframework.web.reactive.result.view.ViewResolver viewResolver,
+            org.springframework.beans.factory.ObjectProvider<org.springframework.web.reactive.result.view.ViewResolver> viewResolverProvider,
             org.springframework.http.codec.ServerCodecConfigurer serverCodecConfigurer) {
         return new SentinelGatewayBlockExceptionHandler(
-                java.util.Collections.singletonList(viewResolver), serverCodecConfigurer);
+                viewResolverProvider.orderedStream().toList(), serverCodecConfigurer);
     }
 
     /**
