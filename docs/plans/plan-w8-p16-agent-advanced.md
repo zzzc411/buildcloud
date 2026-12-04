@@ -196,3 +196,10 @@ seen = Set<String>
 | 日期 | 内容 |
 | --- | --- |
 | 2026-12-04 | 计划创建。核实：底层有 streamChat 但无 SSE 暴露；工具全只读；前端无流式 |
+| 2026-12-04 | **P1 完成**：`ToolCallGuard` 三层保护（单工具 3 次 / 总 10 次 / 重复签名拒绝），JSON 规范化排序保证 `{a,b}` 与 `{b,a}` 判为重复。9 例单测 |
+| 2026-12-04 | **P2 完成**：同一轮多个 tool_calls 用 `CompletableFuture` 并行执行（4 线程池），结果按原顺序返回保证 `tool_call_id` 对应 |
+| 2026-12-04 | **P3 完成**：`AgentPlanner` 两段式判断（规则预判 + LLM 兜底），复杂问题生成 3-5 步计划注入 system 消息 |
+| 2026-12-04 | **P5 完成**：`ConfirmationManager` 用 `CountDownLatch` 实现暂停/恢复；`Tool.requiresConfirmation()` 默认 false；`DeleteTempDocTool` 演示高危操作。6 例单测 |
+| 2026-12-04 | **P4 完成**：`AgentStreamController` 提供 `/qa/agent/stream` SSE 接口，7 类事件；前端 `fetch + ReadableStream` 解析，实时展示计划/工具/逐字输出/确认弹窗 |
+| 2026-12-04 | **实测验证**：SSE 事件流跑通，观察到模型自我纠正（projectNo→projectName→material_stock 三次尝试后查到数据）、并行执行（工具耗时 5ms/2ms/7ms） |
+| 2026-12-04 | **单测合计 51 例全通过**（Agent 6 + 记忆 8 + 压缩 7 + 提示词 6 + 评测 9 + 保护 9 + 确认 6）；前端类型检查 0 错误；发布回归 5/5 |
