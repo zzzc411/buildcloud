@@ -18,6 +18,7 @@ docs/
 ├── decisions/                # ADR 决策记录（spec §11 之后的新决策）
 ├── architecture/             # 架构图、ER 图、读码笔记、专项设计（W1 起产出）
 ├── testing/                  # 压测报告、评测集与测试方案
+| `ops/resilience-design.md` | 2026-12-04 | 生效 | 高并发韧性体系（四层防护 + 熔断状态机 + 实测天花板 + 面试口语版） |
 ├── ops/                      # 部署手册、中间件编排、密钥治理、云服务器上线记录
 ├── interview/                # 面试 Q&A 弹药库（sp-interview-qa，W5 起产出）
 └── archive/                  # 历史版本归档（只进不改）
