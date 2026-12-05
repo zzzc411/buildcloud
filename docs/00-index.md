@@ -70,7 +70,8 @@ docs/
 
 | 路径 | 日期 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| `spec/buildcloud-spec-v1.2.md` | 2026-11-25 | 生效 | 总规格 v1.2（D23：按 W1 读码实证收敛审批回调与网关 Sentinel） |
+| `spec/buildcloud-spec-v1.2.md` | 2026-11-25 | 归档 | 总规格 v1.2（规划版，被 v2.0 取代，归档于 `archive/`） |
+| `archive/buildcloud-spec-v1.2.md` | 2026-12-05 | 归档 | spec v1.2 归档副本 |
 | `archive/buildcloud-spec-v1.1.md` | 2026-11-24 | 归档 | spec v1.1（被 v1.2 取代） |
 | `plans/00-overview.md` | 2026-11-24 | 生效 | 计划总览 + 依赖图（W1-W8 + 3 专项全部拆分） |
 | `plans/_template.md` | 2026-11-24 | 生效（v2 结构） | 计划模板（含 Phase 派发单元） |
