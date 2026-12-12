@@ -122,7 +122,7 @@ docs/
 | `decisions/007-shardingsphere-jdbc-stock-log.md` | 2026-11-30 | 生效 | ADR-007：引入 ShardingSphere-JDBC 5.5.3 但**不接管主数据源**；ANTLR 运行时仲裁 4.13.2 |
 | `archive/spec-v0.9-raw.md` | 2026-11-24 | 归档 | spec v0.9 原稿 |
 | `archive/buildcloud-spec-v1.0.md` | 2026-11-24 | 归档 | spec v1.0（被 v1.1 取代） |
-| [jvm-memory-perf-analysis.md](ops/jvm-memory-perf-analysis.md) | JVM 内存分配与性能瓶颈分析（4档方案/压测极限/限流器发现） |
+| [jvm-memory-perf-analysis.md](ops/jvm-memory-perf-analysis.md) | JVM 内存分配与性能瓶颈分析（4档方案/压测极限/限流器发现/堆外拆解 v1.2） |
 | [ai-agent-research.md](research/ai-agent-research.md) | Agent 化研究：结构化数据工具调用 + Spring AI 2.1 评估 |
 | [plan-w8-p12-ai-agent-loop.md](plans/plan-w8-p12-ai-agent-loop.md) | AI 助手 Agent 化改造（单智能体循环+记忆+摘要+兜底） |
-| [agent-baseline-eval.md](testing/agent-baseline-eval.md) | Agent 基线评测报告（12例四层，75%→91.67%） |
+| [agent-baseline-eval.md](testing/agent-baseline-eval.md) | Agent 基线评测报告（12例四层，75%→91.67%） |`n| [resume-bullets.md](interview/resume-bullets.md) | 简历项目描述（A/B/C 三版 + 数字口径自查表 + 追问清单） |

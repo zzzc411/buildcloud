@@ -705,9 +705,91 @@ ssh + dev-deploy.sh <module>（实测 project 37 秒 / infra 34 秒）
 **改 pom.xml 时必须用 `all`**（依赖变化，增量编译不完整）。
 
 ---
-## 10. 版本记录
+## 10. 堆外开销拆解（2026-12-12 补充实测）
+
+> 本节回答 §2 留下的问题：**堆利用率只有 24–38%，那内存到底花在哪**。
+
+### 10.1 堆内 vs 堆外
+
+用 `jcmd <pid> GC.heap_info` 取堆实际使用（不是上限），用 `/proc/<pid>/status` 的 `VmRSS` 取真实占用，相减得堆外。
+
+| 服务 | 堆上限 | 堆内实用 | RSS | 堆外 | 堆外占比 |
+| --- | --- | --- | --- | --- | --- |
+| system | 384m | 167 MB | 666 MB | 499 MB | 75% |
+| material | 448m | 144 MB | 627 MB | 483 MB | 77% |
+| ai | 512m | 165 MB | 514 MB | 349 MB | 68% |
+| gateway | 256m | 95 MB | 414 MB | 319 MB | 77% |
+| bpm | 320m | 153 MB | 442 MB | 289 MB | 65% |
+| infra | 256m | 164 MB | 379 MB | 215 MB | 57% |
+| report | 384m | 149 MB | 330 MB | 181 MB | 55% |
+| project | 384m | 170 MB | 320 MB | 150 MB | 47% |
+
+**结论**：堆外占 47%–77%。这解释了为什么堆利用率看起来很低——**内存根本不在堆里**。也意味着按 §3 降 `-Xmx` 能省的空间比预期小。
+
+### 10.2 元空间是堆外的主要构成
+
+| 服务 | 加载类数 | 元空间占用 |
+| --- | --- | --- |
+| bpm | 25752 | 144 MB |
+| system | 25102 | 144 MB |
+| material | 23183 | 130 MB |
+| ai | 22324 | 126 MB |
+| infra | 21701 | 126 MB |
+| project | 21050 | 118 MB |
+| report | 20452 | 114 MB |
+| gateway | 13982 | 78 MB |
+
+`system` 的类分布（按包前缀，来自 `GC.class_histogram`）：`org.springframework` 2541、`jdk.internal` 969、`com.alibaba` 867、`sun.util`+`sun.security` 1226、`cn.iocoder` 550、`org.redisson` 278、`io.netty` 212。
+
+这是 **Spring Cloud 全家桶 + 阿里系中间件客户端**的正常画像（单体 Spring Boot 约 8000–15000 类，引入 Nacos/RocketMQ/Seata/Redisson/Netty 后到 2 万+ 属常见）。**不是配置错误，精简类的收益低于精简依赖。**
+
+**要注意的是余量**：`MaxMetaspaceSize` 配的是 192m，`system` 已用到 144 MB（**75%**）。元空间打满会直接 `OutOfMemoryError: Metaspace`，且不像堆那样能靠 GC 缓解。建议给每个服务留 30% 以上余量，或按实测值×1.4 设。
+
+### 10.3 线程不是主因
+
+线程数最多的是中间件，不是业务服务：
+
+| 进程 | 线程数 | 主要来源 |
+| --- | --- | --- |
+| nacos | 302 | nacos-grpc-exec 64、com.alibaba.nac 54、JRaft-* 约 50 |
+| rmq-namesrv | 251 | — |
+| material | 200 | 业务服务中最多 |
+| project | 159 | — |
+| 其余业务服务 | 94–139 | — |
+
+`-Xss` 是**虚拟**上限（默认 1MB，本项目多配 512k），实际驻留通常 8–64KB/线程。所以 200 线程的栈实际占用约 2–13 MB，**不是这几百 MB 的主因**。
+
+### 10.4 复用方法
+
+```sh
+# 全量 JVM 参数与实际占用（读 /proc/<pid>/cmdline 的真实值）
+ssh <host> 'sh -s' < scripts/cloud-java-inventory.sh
+
+# 堆内 vs 堆外拆解
+ssh <host> 'sh -s' < scripts/cloud-heap-vs-rss.sh
+
+# 线程数与类加载排名
+ssh <host> 'sh -s' < scripts/cloud-thread-class-audit.sh
+
+# 容器堆上限 vs cgroup 限额
+ssh <host> 'sh -s' < scripts/cloud-jvm-audit.sh
+```
+
+脚本在 `dsh-ops` 仓库 `scripts/` 下。
+
+**判断依据一律用 `/proc/<pid>/cmdline` 的实际值**，不要看启动脚本传的变量——镜像可能不读它，或者拼接后被覆盖（见 §4.2 的 Seata 例子）。
+
+### 10.5 一条通用排查路径
+
+1. `jcmd <pid> GC.heap_info` 拿堆用法，`VmRSS` 拿真实占用，相减得堆外；
+2. 堆外大 → `PerfCounter.print` 看 `sun.gc.metaspace.used`，`GC.class_histogram` 看类分布；
+3. 线程多 → 遍历 `/proc/<pid>/task/*/comm`，按前缀聚合成池；
+4. 容器里 → 先确认堆上限低于 `mem_limit`，再谈其它；
+5. 想看精确分布 → 重启时加 `-XX:NativeMemoryTracking=summary`，然后 `jcmd <pid> VM.native_memory summary`。**当前所有服务都没开 NMT**，所以上面的堆外是 RSS 减堆的估算，不是精确归因。
+## 11. 版本记录
 
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
 | v1.0 | 2026-12-03 | 首版：实测基线（堆利用率 24-38%）、4 档内存方案、压测极限（50 并发最优/100 崩溃）、瓶颈定位（CPU 超载 2.3 倍） |
 | v1.1 | 2026-12-04 | §7.3 删除过时的 deploy.sh/start-one.sh 示例，改为 `dev-deploy.sh`（含回滚）；§9.3 探活口径改为响应体判定并补回滚命令；真实公网 IP 替换为 `<cloud-host>` 占位（R-1） |
+| v1.2 | 2026-12-12 | 新增 §10：堆外占 47%–77% 的实测拆解（元空间 114–144 MB / 2 万+ 类 / `MaxMetaspaceSize` 余量告警 / 线程非主因）；补通用排查路径与可复用脚本 |
