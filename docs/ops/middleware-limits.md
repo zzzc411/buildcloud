@@ -14,7 +14,7 @@
 | 3 | bc-nacos | `nacos/nacos-server:v3.0.3` | 1024m | JVM_XMS=XMX=512m，XMN=256m | 8848 / 9848 / 8080 |
 | 4 | bc-rmq-namesrv | `apache/rocketmq:5.3.1` | 384m | JAVA_OPT_EXT -Xms/-Xmx 256m | 9876 |
 | 5 | bc-rmq-broker | `apache/rocketmq:5.3.1` | 1024m | JAVA_OPT_EXT -Xms/-Xmx 512m，DirectMemory 128m | 10911 |
-| 6 | bc-seata | `apache/seata-server:2.5.0.jdk17` | 768m | 默认堆 ≤512m + file 存储 | 8091 / 7091 |
+| 6 | bc-seata | `apache/seata-server:2.5.0.jdk17` | 768m | `JVM_XMX=512m` / `JVM_XMS=256m` / `MaxDirectMemorySize=256m` + file 存储 | 8091 / 7091 |
 | 7 | bc-xxl-job-admin | `xuxueli/xxl-job-admin:2.4.0` | 768m | SB2 应用默认堆，限额兜底 | 9090 |
 | 8 | bc-minio | `bitnamilegacy/minio:latest`（内置 MinIO 2025-05 归档版） | 512m | Go 进程，无需 JVM 参数；以 root 运行（卷权限，见说明） | 9000 / 9001 |
 | 9 | bc-postgres | `pgvector/pgvector:0.8.7-pg17` | 512m | 原生 | 5432 |
@@ -49,7 +49,7 @@
 | bc-minio | ~212 MiB / 512m | ~41% | bitnamilegacy 归档镜像，空桶阶段 |
 | bc-nacos | ~760 MiB / 1024m | ~74% | 初版限额 768m 时占比 99%（v3 堆外内存大），已上调 |
 | bc-rmq-broker | ~762 MiB / 1024m | ~74% | 堆 512m + 堆外 128m + 元空间 |
-| bc-seata | ~545 MiB / 768m | ~71% | |
+| bc-seata | ~258 MiB / 768m | ~34% | 2026-12-12 修堆参数后实测 |
 | bc-xxl-job-admin | ~535 MiB / 768m | ~70% | SB2 应用，镜像自带 JVM 参数 |
 | bc-mysql | ~442 MiB / 1500m | ~29% | 空库阶段 |
 | bc-rmq-namesrv | ~187 MiB / 384m | ~49% | |
@@ -73,3 +73,42 @@
 - **限额调整**：只改 `docker/middleware.yaml` 的 `mem_limit` 与对应 JVM 参数，并在本文表格同步登记；
 - **端口调整**：改 `docker/.env` 的 `*_HOST_PORT`（不入库）；
 - **镜像版本**：中间件版本必须与基座对齐（依据见 compose 头部注释与 `docs/ops/deploy-local.md` §版本依据），升级基座 BOM 时同步评估。
+
+## 5. 已修复：bc-seata 堆上限超出容器限额（2026-12-12）
+
+**症状**：宿主机 swap 持续换入换出（`vmstat` 的 si/so 长期非零），可用内存只剩 1.1 GiB。
+
+**根因**：`seata-server` 段只设了 `mem_limit: 768m`，没有约束 JVM 堆。镜像 `/seata-setup.sh:139` 的默认值是：
+
+```sh
+-Xmx${JVM_XMX:="2048m"} -Xms${JVM_XMS:="2048m"} -XX:MaxDirectMemorySize=${JVM_MaxDirectMemorySize:=1024m}
+```
+
+堆上限 2048m 是容器限额的 2.7 倍，`MaxDirectMemorySize` 1024m 也超过限额。JVM 以为自己有 2 GiB，实际 cgroup 只给 768m，只能靠换页撑着。
+
+**为什么之前以为已经约束了**：本文 §1 表格第 6 行写着「默认堆 ≤512m」，但那是预期，不是当时的实际值。表格与实现不一致，掩盖了问题。
+
+**修复**：在 `seata-server` 段显式设置镜像真正读取的变量。
+
+```yaml
+JVM_XMX: "512m"
+JVM_XMS: "256m"
+JVM_MaxDirectMemorySize: "256m"
+```
+
+**注意变量名**：`JAVA_OPT` 和 `JAVA_OPT_EXT` 都无效。
+- `JAVA_OPT` 会被拼在 `-Xmx2048m` 之前，被后面的默认值覆盖；
+- `JAVA_OPT_EXT` 是 RocketMQ 镜像的变量名，Seata 不读。
+
+**实测效果**：
+
+| 指标 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 堆上限 | 2048m | 512m |
+| MaxDirectMemorySize | 1024m | 256m |
+| 实际占用 | 681 MiB / 768m（88.6%） | 258 MiB / 768m（33.6%） |
+| 宿主机可用内存 | 1102 MiB | 1514 MiB |
+
+容器 `healthy`、`OOMKilled=false`、`restarts=0`。
+
+**教训**：为容器化 JVM 设堆上限时，必须以**镜像启动脚本实际读取的变量名**为准，不能套用同类镜像的惯例；改完要 `cat /proc/1/cmdline` 确认生效，而不是看环境变量有没有传进去。
